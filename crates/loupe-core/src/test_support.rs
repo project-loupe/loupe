@@ -49,3 +49,12 @@ pub(crate) fn json_text<P: TextPolicy>(raw: &str) -> Result<BoundedText<P, Agent
 		.map_err(|_| Error::new(P::FIELD, crate::text::Rule::JsonSyntax))?;
 	text(&value)
 }
+
+pub(crate) fn manifest_entry(
+	raw_path: &[u8], git_mode: u32, object_id: &str,
+) -> crate::inventory_manifest::ManifestEntry<Agent> {
+	fixture("", |_, mark| {
+		crate::inventory_manifest::ManifestEntry::new(mark, raw_path, git_mode, object_id)
+	})
+	.unwrap()
+}

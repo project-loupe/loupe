@@ -634,3 +634,81 @@ fn review_metadata_identifiers_never_panic() {
 	kani::cover!(digest.is_ok(), "digest accepted");
 	kani::cover!(commit.is_err() && len == 65, "overlong commit refused");
 }
+
+// Bound: five arbitrary one-byte counts and every percentage; unit tests pin
+// the limit at the manifest's entry limit and at the largest counts. The
+// oracle weighs the differing share against its complement.
+// invariant: I6
+#[kani::proof]
+fn diff_limit_is_exact_and_conservative() {
+	use crate::inventory_diff::DiffCounts;
+	let [added, changed, deleted, moved, unchanged]: [u8; 5] = kani::any();
+	let counts = DiffCounts {
+		added: added.into(),
+		changed: changed.into(),
+		deleted: deleted.into(),
+		moved: moved.into(),
+		unchanged: unchanged.into(),
+	};
+	let percent: u8 = kani::any();
+	let exceeds = counts.exceeds_percent(percent);
+	let differing = i32::from(added) + i32::from(changed) + i32::from(deleted) + i32::from(moved);
+	let spare = differing * (100 - i32::from(percent));
+	let kept = i32::from(unchanged) * i32::from(percent);
+	assert_eq!(exceeds, spare > kept);
+	if percent == 0 {
+		assert_eq!(exceeds, differing > 0);
+	}
+	if percent >= 100 {
+		assert!(!exceeds);
+	}
+	kani::cover!(exceeds && percent == 10, "over the default limit");
+	kani::cover!(!exceeds && percent == 10 && differing > 0, "within the default limit");
+	kani::cover!(spare == kept && differing > 0 && !exceeds, "exactly at the limit");
+	kani::cover!(moved == 1 && differing == 1 && exceeds, "a move counts");
+}
+
+// Bound: every pair of ascending key sequences of up to three entries over
+// byte keys, which reaches repeated keys on either side. Unwind 8 covers six merge steps.
+// invariant: I6
+#[kani::proof]
+#[kani::unwind(8)]
+fn move_matching_is_one_to_one_and_unambiguous() {
+	let left: [u8; 3] = kani::any();
+	let right: [u8; 3] = kani::any();
+	let left_len: usize = kani::any();
+	let right_len: usize = kani::any();
+	kani::assume(left_len <= 3 && right_len <= 3);
+	kani::assume(left[0] <= left[1] && left[1] <= left[2]);
+	kani::assume(right[0] <= right[1] && right[1] <= right[2]);
+	let mut visits = [[0u8; 3]; 3];
+	let mut previous: Option<(usize, usize)> = None;
+	crate::inventory_diff::each_unique_pair(
+		&left[..left_len],
+		&right[..right_len],
+		u8::cmp,
+		|l, r| {
+			assert!(l < left_len && r < right_len);
+			if let Some((before_l, before_r)) = previous {
+				assert!(before_l < l && before_r < r);
+			}
+			previous = Some((l, r));
+			visits[l][r] += 1;
+		},
+	);
+	for l in 0..3 {
+		for r in 0..3 {
+			let mut expected = l < left_len && r < right_len && left[l] == right[r];
+			for other in 0..3 {
+				expected &= other == l || other >= left_len || left[other] != left[l];
+				expected &= other == r || other >= right_len || right[other] != right[r];
+			}
+			assert_eq!(visits[l][r], u8::from(expected));
+		}
+	}
+	let same = left_len > 0 && right_len > 0 && left[0] == right[0];
+	kani::cover!(visits[0][0] == 1 && visits[1][1] == 1 && visits[2][2] == 1, "all moved");
+	kani::cover!(visits[1][0] == 1, "unequal positions");
+	kani::cover!(same && left_len == 2 && left[1] == left[0] && right_len == 1, "two sources");
+	kani::cover!(same && right_len == 2 && right[1] == right[0] && left_len == 1, "two targets");
+}

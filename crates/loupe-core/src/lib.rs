@@ -28,6 +28,7 @@ pub use pending_follow_up::{FollowUpTrigger, PendingFollowUp, ReviewIntent};
 pub use scanner::ScannerDocument;
 pub mod canonical;
 pub mod closed_string;
+pub mod inventory_diff;
 pub mod inventory_manifest;
 pub mod json_objects;
 pub mod review_candidates;

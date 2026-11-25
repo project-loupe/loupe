@@ -1,0 +1,174 @@
+//! Header: limit percentage and a flags byte. Then entries, each a selector of
+//! the inventories that list it, a u8-length-prefixed path, and a content and
+//! mode selector per listing. Entries are sorted into two inventories unless a
+//! flag asks for input order. The oracle restates the classes from unordered
+//! maps: one class per path, and a move only for content that exactly one
+//! deleted and one added path hold in one mode.
+
+use std::collections::BTreeMap;
+
+use loupe_core::inventory_diff::{DiffError, InventoryDiff, PathFate};
+use loupe_core::inventory_manifest::ManifestEntry;
+use loupe_provenance::Agent;
+
+use crate::utils::input::ByteSource;
+use crate::utils::test_logger;
+
+const MODES: [u32; 4] = [0o100644, 0o100755, 0o120000, 0o160000];
+type Content = (u32, String);
+type Inventory = Vec<(Vec<u8>, Content)>;
+
+pub fn do_test(data: &[u8]) {
+	let mut input = ByteSource::new(data);
+	let (Some(percent), Some(flags)) = (input.u8(), input.u8()) else { return };
+	let (mut old, mut new) = (Inventory::new(), Inventory::new());
+	while let (Some(listing), Some(length)) = (input.u8(), input.u8()) {
+		let Some(path) = input.take(usize::from(length)) else { break };
+		if listing & 1 != 0 {
+			let Some(content) = content(&mut input) else { break };
+			old.push((path.to_vec(), content));
+		}
+		if listing & 2 != 0 {
+			let Some(content) = content(&mut input) else { break };
+			new.push((path.to_vec(), content));
+		}
+	}
+	for inventory in [&mut old, &mut new] {
+		inventory.retain(|(path, content)| entry(path, content).is_some());
+		if flags & 1 == 0 {
+			inventory.sort();
+			inventory.dedup_by(|a, b| a.0 == b.0);
+		}
+	}
+	let ordered = |inventory: &Inventory| inventory.is_sorted_by(|a, b| a.0 < b.0);
+	let computed = InventoryDiff::compute::<()>(stream(&old), stream(&new));
+	if !ordered(&old) || !ordered(&new) {
+		assert_eq!(computed.err(), Some(DiffError::Unordered));
+		return;
+	}
+	let Ok(diff) = computed else { panic!("ordered inventories must compare") };
+	check(&diff, &old.into_iter().collect(), &new.into_iter().collect(), percent);
+}
+
+fn check(
+	diff: &InventoryDiff<Agent>, old: &BTreeMap<Vec<u8>, Content>,
+	new: &BTreeMap<Vec<u8>, Content>, percent: u8,
+) {
+	let gone = |path: &Vec<u8>| old.contains_key(path) && !new.contains_key(path);
+	let arrived = |path: &Vec<u8>| new.contains_key(path) && !old.contains_key(path);
+	let target = |path: &Vec<u8>| {
+		let content = old.get(path)?;
+		let mut sources = old.iter().filter(|(path, held)| gone(path) && held.1 == content.1);
+		let mut targets = new.iter().filter(|(path, held)| arrived(path) && held.1 == content.1);
+		match (sources.next(), sources.next(), targets.next(), targets.next()) {
+			(Some((source, _)), None, Some((target, held)), None) if source == path => {
+				(held == content).then(|| target.clone())
+			},
+			_ => None,
+		}
+	};
+	let moves: Vec<_> = old.keys().filter_map(|path| Some((path.clone(), target(path)?))).collect();
+	let deleted: Vec<_> = old
+		.keys()
+		.filter(|path| gone(path) && !moves.iter().any(|(from, _)| from == *path))
+		.cloned()
+		.collect();
+	let added: Vec<_> = new
+		.keys()
+		.filter(|path| arrived(path) && !moves.iter().any(|(_, to)| to == *path))
+		.cloned()
+		.collect();
+	let changed: Vec<_> = new
+		.iter()
+		.filter(|(path, content)| old.get(*path).is_some_and(|held| held != *content))
+		.map(|(path, _)| path.clone())
+		.collect();
+	let paths = |entries: &[ManifestEntry<Agent>]| -> Vec<Vec<u8>> {
+		entries.iter().map(|entry| entry.raw_path().to_vec()).collect()
+	};
+	assert_eq!(paths(diff.added()), added);
+	assert_eq!(paths(diff.changed()), changed);
+	assert_eq!(paths(diff.deleted()), deleted);
+	let found: Vec<_> = diff
+		.moves()
+		.iter()
+		.map(|found| (found.from.raw_path().to_vec(), found.to.raw_path().to_vec()))
+		.collect();
+	assert_eq!(found, moves);
+	for (entries, owner) in [(diff.added(), new), (diff.changed(), new), (diff.deleted(), old)] {
+		for entry in entries {
+			assert_held(entry, owner);
+		}
+	}
+	for found in diff.moves() {
+		assert_held(&found.from, old);
+		assert_held(&found.to, new);
+	}
+
+	let mut differing: Vec<_> = diff.differing_paths().map(<[u8]>::to_vec).collect();
+	differing.sort();
+	let mut expected = [added.clone(), changed.clone(), deleted.clone()].concat();
+	expected.extend(moves.iter().flat_map(|(from, to)| [from.clone(), to.clone()]));
+	expected.sort();
+	assert_eq!(differing, expected);
+
+	let counts = diff.counts();
+	let differing = added.len() + changed.len() + deleted.len() + moves.len();
+	let unchanged = old.iter().filter(|(path, content)| new.get(*path) == Some(content)).count();
+	assert_eq!(counts.unchanged, unchanged as u64);
+	assert_eq!(
+		counts.exceeds_percent(percent),
+		differing * 100 > usize::from(percent) * (differing + unchanged),
+	);
+
+	for path in old.keys().chain(new.keys()) {
+		let Ok(text) = std::str::from_utf8(path) else { continue };
+		let expected = match (old.get(path), new.get(path)) {
+			(Some(before), Some(after)) if before == after => PathFate::Unchanged,
+			(Some(_), Some(_)) => PathFate::Changed,
+			(None, _) => PathFate::Added,
+			(Some(_), None) => moves
+				.iter()
+				.find(|(from, _)| from == path)
+				.and_then(|(_, to)| std::str::from_utf8(to).ok())
+				.filter(|to| crate::fixtures::path(to).is_ok())
+				.map_or(PathFate::Deleted, PathFate::Moved),
+		};
+		assert_eq!(diff.fate(text, old.contains_key(path)), expected);
+	}
+}
+
+fn assert_held(entry: &ManifestEntry<Agent>, owner: &BTreeMap<Vec<u8>, Content>) {
+	let content = (entry.git_mode(), entry.object_id().to_owned());
+	assert_eq!(owner.get(entry.raw_path()), Some(&content));
+}
+
+fn content(input: &mut ByteSource<'_>) -> Option<Content> {
+	let selector = input.u8()?;
+	let length = if selector & 4 == 0 { 40 } else { 64 };
+	Some((
+		MODES[usize::from(selector & 3)],
+		char::from(b'a' + (selector >> 3) % 6).to_string().repeat(length),
+	))
+}
+
+fn entry(path: &[u8], content: &Content) -> Option<ManifestEntry<Agent>> {
+	crate::fixtures::agent("", |mark, _| ManifestEntry::new(mark, path, content.0, &content.1)).ok()
+}
+
+fn stream(inventory: &Inventory) -> impl Iterator<Item = Result<ManifestEntry<Agent>, ()>> + '_ {
+	inventory.iter().map(|(path, content)| entry(path, content).ok_or(()))
+}
+
+pub fn core_inventory_diff_test<Out: test_logger::Output>(data: &[u8], _out: Out) {
+	do_test(data);
+}
+
+/// # Safety
+/// `data` must point to `datalen` readable bytes for the duration of this call.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn core_inventory_diff_run(data: *const u8, datalen: usize) {
+	// SAFETY: the caller provides readable bytes for the duration of this call.
+	do_test(unsafe { std::slice::from_raw_parts(data, datalen) });
+}

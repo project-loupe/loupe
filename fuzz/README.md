@@ -296,6 +296,7 @@ Implemented targets (each corpus includes valid and malformed inputs):
 | `cli_ingress_response` | Actual thirteen response decoders plus discard; independent old DTO schema and field policies, original-token append ledger, Agent versus Server typed observations, reporting depth/tags, exact optional/positional/credential outputs |
 | `cli_render` | Control escaping, exact visible text, intentional ANSI styling, row/column integrity and extreme timestamps |
 | `core_canonical` | Independent sorted serialization, reordered/whitespace-equivalent JSON, idempotence, bounded output and BLAKE3 digest |
+| `core_inventory_diff` | Inventory differences against unordered maps: one class per path, one-to-one moves of unambiguous content, limit fraction and path fates |
 | `core_inventory_manifest` | Inventory manifest admission: independent path/entry policy, limits, duplicate rejection and canonical bytes |
 | `core_json_string` | Original JSON string tokens versus serde, exact decoded bytes, byte/scalar limits and error order, borrowed/owned output and fixed diagnostics |
 | `core_review_candidates` | Review candidate decoding and ordering against an independent admission model and caps |
