@@ -124,17 +124,8 @@ impl PhaseScope<'_, '_> {
 		let commit=conn.query_row("SELECT generation_commit_sha FROM review_generations WHERE generation_id=?1 AND repo_id=?2",params![generation,self.job.repo_id],|row|crate::ingress::profile::commit(row,0))?;
 		let mut hasher =
 			ManifestHasher::new(commit.expose(), manifest.expected_count).map_err(|_| invalid())?;
-		let mut statement=conn.prepare("SELECT manifest_position,raw_path,git_mode,blob_sha FROM generation_inventory WHERE generation_id=?1 AND manifest_position IS NOT NULL ORDER BY manifest_position")?;
-		let mut rows = statement.query([generation])?;
-		let mut position = 0u64;
-		while let Some(row) = rows.next()? {
-			if row.get::<_, u64>(0)? != position {
-				return Err(invalid());
-			}
-			hasher
-				.push(&crate::ingress::host_preparation::manifest_entry(row, 1, 2, 3)?)
-				.map_err(|_| invalid())?;
-			position += 1;
+		for entry in inventory::ManifestReader::new(conn)?.entries(generation)? {
+			hasher.push(&entry?).map_err(|_| invalid())?;
 		}
 		if hasher.bytes() != manifest.received_bytes
 			|| hasher.finish().map_err(|_| invalid())? != manifest.digest
