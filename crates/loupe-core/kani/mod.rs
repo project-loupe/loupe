@@ -712,3 +712,53 @@ fn move_matching_is_one_to_one_and_unambiguous() {
 	kani::cover!(same && left_len == 2 && left[1] == left[0] && right_len == 1, "two sources");
 	kani::cover!(same && right_len == 2 && right[1] == right[0] && left_len == 1, "two targets");
 }
+
+// Bound: three units with every combination of touched refs, touched
+// inspected paths, missing refs and unknown dependencies, and every ascending
+// list of up to three dependency edges between them, so chains, cycles and
+// self-references are reached. Ids resolve to edges before this core; the
+// fuzz target and unit tests cover that step. The oracle closes "depends on a
+// touched unit" by three relaxation rounds.
+// invariant: I6
+#[kani::proof]
+#[kani::unwind(6)]
+fn no_touched_unit_is_planned_as_carried() {
+	use crate::carry_plan::{classify, own_reason, spread, CarryClass};
+	let mut reasons = [None; 3];
+	let mut touched = [false; 3];
+	for index in 0..3 {
+		let [refs, inspected, no_refs, unknown]: [bool; 4] = kani::any();
+		reasons[index] = own_reason(refs, inspected, no_refs, unknown);
+		touched[index] = refs || inspected || no_refs || unknown;
+	}
+	let ends: [(u8, u8); 3] = kani::any();
+	let edges = ends.map(|(dependency, dependant)| (dependency.into(), dependant.into()));
+	let len: usize = kani::any();
+	kani::assume(len <= 3);
+	for index in 0..3 {
+		kani::assume(edges[index].0 < 3 && edges[index].1 < 3);
+		kani::assume(index == 0 || edges[index - 1] <= edges[index]);
+	}
+	let own = touched;
+	spread(&mut reasons, &edges[..len], &mut [0; 3]);
+	for _ in 0..3 {
+		for index in 0..len {
+			let (dependency, dependant) = edges[index];
+			touched[dependant] |= touched[dependency];
+		}
+	}
+	let forced: bool = kani::any();
+	for index in 0..3 {
+		let class = classify(forced, reasons[index]);
+		assert_eq!(class == CarryClass::Untouched, !forced && !touched[index]);
+		assert_eq!(class == CarryClass::ForcedReReview, forced);
+		assert_eq!(reasons[index].is_some(), touched[index]);
+	}
+	let chain = len == 2 && edges[0] == (0, 1) && edges[1] == (1, 2);
+	kani::cover!(chain && own[0] && !own[1] && !own[2] && touched[2], "touched chain");
+	let cycle = len == 2 && edges[0] == (0, 1) && edges[1] == (1, 0);
+	kani::cover!(cycle && !touched[0] && !forced, "untouched cycle");
+	kani::cover!(cycle && touched[0] && !own[0], "touched cycle");
+	kani::cover!(len == 1 && edges[0] == (0, 0) && !touched[0], "self-reference");
+	kani::cover!(forced && !touched[0], "forced without a touch");
+}

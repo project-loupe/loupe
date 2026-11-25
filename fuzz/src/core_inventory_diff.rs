@@ -7,6 +7,7 @@
 
 use std::collections::BTreeMap;
 
+use loupe_core::carry_plan::{plan_carry, CarryClass, PredecessorUnit, RefPath};
 use loupe_core::inventory_diff::{DiffError, InventoryDiff, PathFate};
 use loupe_core::inventory_manifest::ManifestEntry;
 use loupe_provenance::Agent;
@@ -47,7 +48,8 @@ pub fn do_test(data: &[u8]) {
 		return;
 	}
 	let Ok(diff) = computed else { panic!("ordered inventories must compare") };
-	check(&diff, &old.into_iter().collect(), &new.into_iter().collect(), percent);
+	check(&diff, &old.iter().cloned().collect(), &new.iter().cloned().collect(), percent);
+	check_plan(&diff, &old, usize::from(flags >> 1), usize::from(percent));
 }
 
 fn check(
@@ -139,6 +141,72 @@ fn check(
 				.map_or(PathFate::Deleted, PathFate::Moved),
 		};
 		assert_eq!(diff.fate(text, old.contains_key(path)), expected);
+	}
+}
+
+/// One unit per representable older path. The header bytes pick which path its
+/// result inspected and which unit, live, retired or unknown, it depends on.
+fn check_plan(diff: &InventoryDiff<Agent>, old: &Inventory, stride: usize, offset: usize) {
+	let paths: Vec<[RefPath<'_>; 1]> = old
+		.iter()
+		.filter_map(|(path, _)| std::str::from_utf8(path).ok())
+		.filter(|path| crate::fixtures::path(path).is_ok())
+		.map(|path| [RefPath { path, listed: true }])
+		.collect();
+	let count = paths.len();
+	let pick = |index: usize, modulus: usize| (index * stride + offset) % modulus;
+	let (retired, unknown) = (count, count + 1);
+	let dependencies: Vec<[i64; 1]> =
+		(0..count).map(|index| [pick(index, count + 2) as i64]).collect();
+	let units: Vec<_> = (0..count)
+		.map(|index| PredecessorUnit {
+			id: index as i64,
+			refs: &paths[index],
+			inspected: if index % 2 == 0 { &paths[pick(index, count)] } else { &[] },
+			depends_on: &dependencies[index],
+		})
+		.collect();
+	let plans = plan_carry(&units, &[retired as i64], diff);
+	assert_eq!(plans.len(), count);
+	let touched_path =
+		|path: &RefPath<'_>| diff.fate(path.path, path.listed) != PathFate::Unchanged;
+	let mut touched: Vec<_> = (0..count)
+		.map(|index| {
+			units[index].refs.iter().chain(units[index].inspected).any(touched_path)
+				|| pick(index, count + 2) == unknown
+		})
+		.collect();
+	for _ in 0..count {
+		let mut grew = false;
+		for index in 0..count {
+			let dependency = pick(index, count + 2);
+			if !touched[index] && touched.get(dependency) == Some(&true) {
+				touched[index] = true;
+				grew = true;
+			}
+		}
+		if !grew {
+			break;
+		}
+	}
+	let forced = diff.differing_paths().any(loupe_core::impact_paths::is_highlighted);
+	for (index, plan) in plans.iter().enumerate() {
+		assert_eq!(plan.id, index as i64);
+		let expected = match (forced, touched[index]) {
+			(true, _) => CarryClass::ForcedReReview,
+			(false, true) => CarryClass::Touched,
+			(false, false) => CarryClass::Untouched,
+		};
+		assert_eq!(plan.class, expected);
+		assert_eq!(plan.reason.is_some(), touched[index]);
+		let dependency = pick(index, count + 2);
+		let live = (dependency < count).then_some(dependency as i64);
+		assert_eq!(plan.dependencies, live.into_iter().collect::<Vec<_>>());
+		let refs = &plan.refs;
+		assert_eq!(refs.surviving().count() + refs.removed().count(), 1);
+		for (from, to) in refs.moves() {
+			assert_eq!((from, Some(to)), (paths[index][0].path, refs.refs()[0].current()));
+		}
 	}
 }
 

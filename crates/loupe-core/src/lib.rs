@@ -27,6 +27,7 @@ mod scanner;
 pub use pending_follow_up::{FollowUpTrigger, PendingFollowUp, ReviewIntent};
 pub use scanner::ScannerDocument;
 pub mod canonical;
+pub mod carry_plan;
 pub mod closed_string;
 pub mod impact_paths;
 pub mod inventory_diff;
