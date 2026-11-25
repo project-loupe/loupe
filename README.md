@@ -466,8 +466,8 @@ See `contrib/docker/README.md` for fresh Debian host prerequisites,
 image builds, two-host deployment, restart behaviour, and the exact
 secret-handling model.
 
-For the coordinated HTTP protocol-3 rollout, follow the
-[protocol upgrade runbook](contrib/upgrading-protocol-v3.md). The server exposes
+For the coordinated HTTP protocol-4 rollout, follow the
+[protocol upgrade runbook](contrib/upgrading-protocol-v4.md). The server exposes
 the pre-proof review API only to explicit phase advertisements. Current workers
 advertise the survey, drilldown and verify phases their agents can run, but
 production triggers still use the legacy pipeline, so no campaign is opened and
@@ -580,7 +580,7 @@ part in.
 
 Upgrading an existing deployment requires the
 [schema-v7 offline procedure](contrib/upgrading-schema-v7.md) and a
-[coordinated protocol-3 rollout](contrib/upgrading-protocol-v3.md) of
+[coordinated protocol-4 rollout](contrib/upgrading-protocol-v4.md) of
 server, workers, CLI and web. Schema v4 introduced GitHub App
 compatibility without table changes; published v5/v6 add report identity
 and source metadata. The v7 migration rebuilds review storage and
