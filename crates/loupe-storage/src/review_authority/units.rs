@@ -6,7 +6,7 @@ use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
 use super::{Access, Phase, PhaseScope};
-use crate::checkpoints::{self, Operation, Replay, Stored};
+use crate::checkpoints::{self, Operation, Replay, Stored, STORED_RECEIPT_VERSION};
 use crate::review_units::{self, AdmittedUnit, Priority};
 use crate::source_refs::UnitRefs;
 use crate::{admission, inventory, Conflict, Error, Result};
@@ -45,7 +45,10 @@ enum Normal {
 }
 impl StoredReceipt {
 	fn receipt(self) -> Result<UnitProposalReceipt> {
-		if self.protocol_version != 3 || self.review_unit_id <= 0 || self.assignment_epoch != 0 {
+		if self.protocol_version != STORED_RECEIPT_VERSION
+			|| self.review_unit_id <= 0
+			|| self.assignment_epoch != 0
+		{
 			return Err(Error::Conflict(Conflict::Checkpoint));
 		}
 		Ok(UnitProposalReceipt { review_unit_id: self.review_unit_id, assignment_epoch: 0 })
@@ -135,7 +138,7 @@ impl PhaseScope<'_, '_> {
 			self.transaction.now,
 		)?;
 		let receipt = StoredReceipt {
-			protocol_version: 3,
+			protocol_version: STORED_RECEIPT_VERSION,
 			review_unit_id: id,
 			assignment_epoch: 0,
 			accepted_priority_band: Normal::Normal,

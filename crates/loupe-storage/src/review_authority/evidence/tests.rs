@@ -111,6 +111,73 @@ fn purpose_binding_and_callback_error_preserve_atomic_evidence() {
 }
 
 #[test]
+fn receipts_stored_under_protocol_3_still_replay() {
+	let db = ready();
+	let key = key();
+	let evidence = lead();
+	let submit = || {
+		with_phase_transaction(
+			&db,
+			identity(),
+			|| 100,
+			|tx| {
+				let scope = tx
+					.authorize(Phase::Survey, Access::Domain, |_| {
+						Ok(Some(PolicyDecision::Ordinary))
+					})?
+					.unwrap();
+				let lead = scope.submit_lead_checkpoint(&LeadCheckpoint {
+					key: &key,
+					digest: &[1; 32],
+					evidence: &evidence,
+				})?;
+				let raw = serde_json::json!({"format":"loupe.unit_result","version":1,"review_unit_id":31,"assignment_epoch":0,"disposition":"lead_created","inspected_refs":[{"path":"z.rs"}],"created_lead_ids":[lead.lead_id],"counterevidence":"Guard absent","proof_gaps":"Need proof"}).to_string();
+				let payload = crate::test_support::agent(&raw, |raw, mark| {
+					UnitResultPayloadV1::from_json(mark, raw)
+				})
+				.unwrap();
+				let result = scope.submit_unit_result_checkpoint(&UnitResultCheckpoint {
+					key: &key,
+					digest: &[2; 32],
+					result: &payload,
+				})?;
+				Ok::<_, Error>((lead, result))
+			},
+		)
+	};
+	let original = submit().unwrap();
+	for (operation, response) in [
+		(
+			"submit_lead",
+			format!(
+				r#"{{"protocol_version":3,"lead_id":{},"outcome":"created","observation_id":null,"accepted_priority":{{"band":"normal","score":0}}}}"#,
+				original.0.lead_id
+			),
+		),
+		(
+			"submit_unit_result",
+			format!(
+				r#"{{"protocol_version":3,"result_id":{},"review_unit_id":31,"assignment_epoch":0,"disposition":"lead_created"}}"#,
+				original.1.result_id
+			),
+		),
+	] {
+		db.with_conn(|conn| {
+			assert_eq!(
+				conn.execute(
+					"UPDATE job_checkpoints SET response=?1 WHERE operation=?2",
+					[response.as_str(), operation]
+				)?,
+				1
+			);
+			Ok(())
+		})
+		.unwrap();
+		assert_eq!(submit().unwrap(), original, "{operation}");
+	}
+}
+
+#[test]
 fn numeric_replay_precedes_fresh_policy_and_rejects_damaged_receipts() {
 	let db = ready();
 	let key = key();

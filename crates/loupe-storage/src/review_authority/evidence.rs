@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{Access, Phase, PhaseScope};
 use crate::admission_policy::{self, AcceptedPriority};
-use crate::checkpoints::{self, Operation, Replay, Stored};
+use crate::checkpoints::{self, Operation, Replay, Stored, STORED_RECEIPT_VERSION};
 use crate::scheduler::Band;
 use crate::{
 	admission, inventory, lead_observations, leads, review_intents, review_unit_results,
@@ -107,7 +107,7 @@ struct StoredLeadReceipt {
 }
 impl StoredLeadReceipt {
 	fn receipt(self) -> Result<LeadCheckpointReceipt> {
-		if self.protocol_version != 3
+		if self.protocol_version != STORED_RECEIPT_VERSION
 			|| self.lead_id <= 0
 			|| self.observation_id.is_some_and(|id| id <= 0)
 			|| (self.outcome == LeadCheckpointOutcome::Created) != self.observation_id.is_none()
@@ -133,7 +133,7 @@ struct StoredResultReceipt {
 }
 impl StoredResultReceipt {
 	fn receipt(self) -> Result<UnitResultCheckpointReceipt> {
-		if self.protocol_version != 3
+		if self.protocol_version != STORED_RECEIPT_VERSION
 			|| self.result_id <= 0
 			|| self.review_unit_id <= 0
 			|| self.assignment_epoch > i64::MAX as u64
@@ -285,7 +285,7 @@ impl PhaseScope<'_, '_> {
 		)?
 		.map_or(accepted, |intent| intent.priority);
 		let receipt = StoredLeadReceipt {
-			protocol_version: 3,
+			protocol_version: STORED_RECEIPT_VERSION,
 			lead_id,
 			outcome,
 			observation_id,
@@ -362,7 +362,7 @@ impl PhaseScope<'_, '_> {
 			unit_holds::release_conclusive_raw(conn, job.repo_id, owner, self.transaction.now)?;
 		}
 		let receipt = StoredResultReceipt {
-			protocol_version: 3,
+			protocol_version: STORED_RECEIPT_VERSION,
 			result_id: id,
 			review_unit_id: result.review_unit_id,
 			assignment_epoch: result

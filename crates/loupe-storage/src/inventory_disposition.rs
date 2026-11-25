@@ -6,6 +6,7 @@ use loupe_provenance::Worker;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
+use crate::checkpoints::STORED_RECEIPT_VERSION;
 use crate::inventory::Disposition;
 use crate::review::changed;
 use crate::{Conflict, Error, Result};
@@ -114,13 +115,13 @@ struct StoredReceipt {
 impl StoredReceipt {
 	fn from_receipt(receipt: Receipt) -> Self {
 		Self {
-			protocol_version: 3,
+			protocol_version: STORED_RECEIPT_VERSION,
 			inventory_entry_id: receipt.inventory_entry_id,
 			revision: receipt.revision,
 		}
 	}
 	fn receipt(self) -> Result<Receipt> {
-		if self.protocol_version != 3
+		if self.protocol_version != STORED_RECEIPT_VERSION
 			|| self.inventory_entry_id <= 0
 			|| self.revision == 0
 			|| self.revision > i64::MAX as u64

@@ -69,6 +69,34 @@ fn replacement_validates_all_paths_epochs_generation_and_cas_without_partial_upd
 }
 
 #[test]
+fn receipt_stored_under_protocol_3_still_replays() {
+	let db = fixture();
+	let key =
+		crate::test_support::worker("receipt", |raw, mark| Identifier::new(mark, raw)).unwrap();
+	let path = path("a.rs").unwrap();
+	let request = Submission {
+		key: &key,
+		path: &path,
+		digest: &[9; 32],
+		expected_revision: 0,
+		disposition: Disposition::Unresolved,
+		reason: None,
+		mappings: &[],
+	};
+	let receipt = Receipt { inventory_entry_id: 1, revision: 1 };
+	db.with_conn(|conn| {
+		record(conn, 1, 101, &request, receipt, 0)?;
+		conn.execute(
+			"UPDATE job_checkpoints SET response=?1 WHERE job_id=101",
+			[r#"{"protocol_version":3,"inventory_entry_id":1,"revision":1}"#],
+		)?;
+		assert_eq!(replay(conn, 1, 101, &request)?, Some(receipt));
+		Ok(())
+	})
+	.unwrap();
+}
+
+#[test]
 fn numeric_receipt_replay_checks_repository_binding_and_strict_shape() {
 	let db = fixture();
 	let key =
