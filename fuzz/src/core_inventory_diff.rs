@@ -112,6 +112,10 @@ fn check(
 	expected.sort();
 	assert_eq!(differing, expected);
 
+	for path in old.keys().chain(new.keys()) {
+		check_lists(path);
+	}
+
 	let counts = diff.counts();
 	let differing = added.len() + changed.len() + deleted.len() + moves.len();
 	let unchanged = old.iter().filter(|(path, content)| new.get(*path) == Some(content)).count();
@@ -136,6 +140,19 @@ fn check(
 		};
 		assert_eq!(diff.fate(text, old.contains_key(path)), expected);
 	}
+}
+
+fn check_lists(path: &[u8]) {
+	use loupe_core::impact_paths::{
+		forces_review_of_all, is_highlighted, is_security_model_source,
+	};
+	let security = is_security_model_source(path);
+	let name = path.rsplit(|byte| *byte == b'/').next();
+	assert_eq!(security, name.is_some_and(|name| name.eq_ignore_ascii_case(b"security.md")));
+	assert_eq!(is_highlighted(path), security || forces_review_of_all(path));
+	let nested = [b"nested/".as_slice(), path].concat();
+	assert_eq!(is_highlighted(&nested), is_highlighted(path), "depth must not matter");
+	assert_eq!(is_highlighted(&path.to_ascii_uppercase()), is_highlighted(path));
 }
 
 fn assert_held(entry: &ManifestEntry<Agent>, owner: &BTreeMap<Vec<u8>, Content>) {

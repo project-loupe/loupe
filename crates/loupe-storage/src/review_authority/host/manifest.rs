@@ -1,3 +1,4 @@
+use loupe_core::impact_paths;
 use loupe_core::inventory_manifest::{self, ManifestEntry, ManifestHasher};
 use loupe_core::review_payload::GeneratedProfile;
 use loupe_core::text::policy::RevisionText;
@@ -199,6 +200,7 @@ fn insert_entry(
 	conn: &Connection, generation: i64, position: u64, entry: &ManifestEntry<Worker>, now: i64,
 ) -> Result<()> {
 	let source = entry.source_path();
+	let highlighted = impact_paths::is_highlighted(entry.raw_path());
 	let kind = if inventory_manifest::is_submodule_mode(entry.git_mode()).map_err(|_| invalid())? {
 		inventory::EntryKind::Submodule
 	} else {
@@ -215,10 +217,10 @@ fn insert_entry(
 		{
 			return Err(invalid());
 		}
-		conn.execute("UPDATE generation_inventory SET raw_path=?2,blob_sha=?3,git_mode=?4,manifest_position=?5 WHERE inventory_entry_id=?1 AND generation_id=?6",params![existing.id,entry.raw_path(),entry.object_id(),entry.git_mode(),position,generation])?;
+		conn.execute("UPDATE generation_inventory SET raw_path=?2,blob_sha=?3,git_mode=?4,manifest_position=?5,highlighted=MAX(highlighted,?7) WHERE inventory_entry_id=?1 AND generation_id=?6",params![existing.id,entry.raw_path(),entry.object_id(),entry.git_mode(),position,generation,highlighted])?;
 	} else {
 		let excluded = source.is_none();
-		conn.execute("INSERT INTO generation_inventory(generation_id,path,blob_sha,entry_kind,disposition,disposition_reason,created_at,raw_path,source_path,manifest_position,git_mode) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",params![generation,entry.display_path().as_ref(),entry.object_id(),kind.as_str(),if excluded {"excluded"}else{"unresolved"},if excluded {Some("unrepresentable-path")}else{None},now,entry.raw_path(),source,position,entry.git_mode()])?;
+		conn.execute("INSERT INTO generation_inventory(generation_id,path,blob_sha,entry_kind,disposition,disposition_reason,created_at,raw_path,source_path,manifest_position,git_mode,highlighted) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",params![generation,entry.display_path().as_ref(),entry.object_id(),kind.as_str(),if excluded {"excluded"}else{"unresolved"},if excluded {Some("unrepresentable-path")}else{None},now,entry.raw_path(),source,position,entry.git_mode(),highlighted])?;
 	}
 	Ok(())
 }

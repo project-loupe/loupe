@@ -714,6 +714,37 @@ fn historical_enrichment_preserves_ids_and_never_decodes_display_aliases() {
 }
 
 #[test]
+fn upload_highlights_impact_files_and_replays_them() {
+	let db = fixture();
+	db.with_conn(|conn| {
+		conn.execute_batch("INSERT INTO generation_inventory(generation_id,path,entry_kind,disposition,source_path,highlighted,created_at) VALUES (11,'SECURITY.md','tracked','context','SECURITY.md',0,0),(11,'src/lib.rs','tracked','context','src/lib.rs',1,0);")?;
+		Ok(())
+	})
+	.unwrap();
+	let entries = [
+		entry(b"SECURITY.md"),
+		entry(b"crates/x/Cargo.toml"),
+		entry(b"docs\xff/security.md"),
+		entry(b"src/lib.rs"),
+		entry(b"src/main.rs"),
+	];
+	ingest(&db, &entries);
+	let highlighted = || {
+		db.with_conn(|conn| {
+			Ok(conn
+				.prepare("SELECT highlighted FROM generation_inventory WHERE generation_id=11 ORDER BY manifest_position")?
+				.query_map([], |row| row.get::<_, bool>(0))?
+				.collect::<rusqlite::Result<Vec<_>>>()?)
+		})
+		.unwrap()
+	};
+	let expected = [true, true, true, true, false];
+	assert_eq!(highlighted(), expected);
+	host(&db, |scope| scope.upload_manifest(0, &entries)).unwrap();
+	assert_eq!(highlighted(), expected);
+}
+
+#[test]
 fn historical_conflicts_roll_back_partial_chunk_and_unaccounted_sources_block_seal() {
 	let db = fixture();
 	prepare(&db);
