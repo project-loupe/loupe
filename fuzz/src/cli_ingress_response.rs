@@ -10,15 +10,15 @@ const CONSTRUCTED_LIMIT: usize = 16 * 1024 * 1024;
 
 #[test]
 fn phase_cancel_oracle_keeps_original_bytes_and_legacy_shapes() {
-	let phase = br#"{"protocol_version":3,"job_id":7,"state":"cancelled","eligible_at":null}"#;
+	let phase = br#"{"protocol_version":4,"job_id":7,"state":"cancelled","eligible_at":null}"#;
 	assert!(check(ResponseCase::CancelJob, phase).result.is_ok());
 	assert!(check(ResponseCase::CancelJob, &bytes(&job())).result.is_ok());
 	for raw in [
 		r#"{"protocol_version":2,"job_id":7,"state":"cancelled"}"#,
-		r#"{"protocol_version":3,"job_id":7,"job_id":7,"state":"cancelled"}"#,
-		r#"{"protocol_version":3,"job_id":7,"state":"cancelled","extra":true}"#,
-		r#"{"protocol_version":3,"job_id":0,"state":"cancelled"}"#,
-		r#"{"protocol_version":3,"job_id":7,"state":"succeeded"}"#,
+		r#"{"protocol_version":4,"job_id":7,"job_id":7,"state":"cancelled"}"#,
+		r#"{"protocol_version":4,"job_id":7,"state":"cancelled","extra":true}"#,
+		r#"{"protocol_version":4,"job_id":0,"state":"cancelled"}"#,
+		r#"{"protocol_version":4,"job_id":7,"state":"succeeded"}"#,
 	] {
 		assert!(check(ResponseCase::CancelJob, raw.as_bytes()).result.is_err(), "{raw}");
 	}

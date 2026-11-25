@@ -520,7 +520,7 @@ mod tests {
 	fn lease_from(
 		context: serde_json::Value, hard_deadline_at: i64, clone_url: &str,
 	) -> LeaseEnvelope<Agent, Server> {
-		let body = json!({"kind":"lease","protocol_version":3,"job_id":1,
+		let body = json!({"kind":"lease","protocol_version":4,"job_id":1,
 			"job_capability":"test-capability","repo_id":1,
 			"repo":{"host":"invalid.test","owner":"test","repo":"test","clone_url":clone_url},
 			"head_branch":null,"lease_expires_at":200,"scanner_config":null,
@@ -613,7 +613,7 @@ mod tests {
 				}
 				seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
 				let response = format!(
-					"HTTP/1.1 {status} X\r\nX-Loupe-Protocol: 3\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+					"HTTP/1.1 {status} X\r\nX-Loupe-Protocol: 4\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
 					body.len()
 				);
 				let _ = stream.write_all(response.as_bytes()).await;
@@ -638,7 +638,7 @@ mod tests {
 	#[tokio::test]
 	async fn a_pin_prepared_for_another_commit_is_a_checkout_conflict() {
 		let (_origin, url) = origin();
-		let other = json!({"outcome":"prepared","protocol_version":3,
+		let other = json!({"outcome":"prepared","protocol_version":4,
 			"generation":{"generation_id":3,"commit_sha":"f".repeat(40)},
 			"profile":null,"assignments":null});
 		let (base, requests) = server(200, other.to_string()).await;
@@ -682,7 +682,7 @@ mod tests {
 			"profile":{"profile_version":1,"profile_digest":"b".repeat(64),
 				"profile":{"purpose":"lease profile"}}});
 		payload[subject.0] = subject.1;
-		let body = json!({"kind":"lease","protocol_version":3,"job_id":1,
+		let body = json!({"kind":"lease","protocol_version":4,"job_id":1,
 			"job_capability":"test-capability","repo_id":1,
 			"repo":{"host":"invalid.test","owner":"test","repo":"test","clone_url":clone_url},
 			"head_branch":null,"lease_expires_at":200,"scanner_config":null,"payload":payload});
@@ -755,7 +755,7 @@ mod tests {
 	async fn a_drilldown_pin_conflict_is_a_checkout_conflict() {
 		let (_origin, url) = origin();
 		let conflict =
-			r#"{"protocol_version":3,"error":{"code":"checkout_conflict","detail":null}}"#;
+			r#"{"protocol_version":4,"error":{"code":"checkout_conflict","detail":null}}"#;
 		let (base, requests) = server(409, conflict.to_owned()).await;
 		let cache = tempfile::tempdir().unwrap();
 		let runner = runner(base, cache.path());
@@ -801,7 +801,7 @@ mod tests {
 				let body = if head.contains("/pin-target ") { &pin } else { &rest };
 				seen.lock().unwrap().push(head.lines().next().unwrap_or("").to_owned());
 				let response = format!(
-					"HTTP/1.1 200 OK\r\nX-Loupe-Protocol: 3\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+					"HTTP/1.1 200 OK\r\nX-Loupe-Protocol: 4\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
 					body.len()
 				);
 				let _ = stream.write_all(response.as_bytes()).await;
@@ -811,7 +811,7 @@ mod tests {
 	}
 
 	fn limits() -> String {
-		json!({"protocol_version":3,"soft_deadline_at":100,"submit_by":100,"hard_deadline_at":200,
+		json!({"protocol_version":4,"soft_deadline_at":100,"submit_by":100,"hard_deadline_at":200,
 			"remaining_seconds":60,"new_units":{"limit":0,"remaining":0},
 			"leads":{"limit":0,"remaining":0},"siblings":{"limit":4,"remaining":3},
 			"candidate_queries":{"limit":32,"remaining":30},"campaign_jobs_limit":10,
@@ -827,7 +827,7 @@ mod tests {
 		let (_origin, url) = origin();
 		let commit = head(&url);
 		let pin = |profile: serde_json::Value| {
-			json!({"outcome":"prepared","protocol_version":3,
+			json!({"outcome":"prepared","protocol_version":4,
 				"generation":{"generation_id":3,"commit_sha":commit},
 				"profile":profile,"assignments":null})
 			.to_string()
@@ -917,7 +917,7 @@ mod tests {
 	async fn a_verify_pin_conflict_is_a_checkout_conflict() {
 		let (_origin, url) = origin();
 		let conflict =
-			r#"{"protocol_version":3,"error":{"code":"checkout_conflict","detail":null}}"#;
+			r#"{"protocol_version":4,"error":{"code":"checkout_conflict","detail":null}}"#;
 		let (base, requests) = server(409, conflict.to_owned()).await;
 		let cache = tempfile::tempdir().unwrap();
 		let runner = runner(base, cache.path());
@@ -937,7 +937,7 @@ mod tests {
 		let pinned = json!({"profile_version":2,"profile_digest":"c".repeat(64),
 			"profile":{"purpose":"pinned profile"}});
 		for (profile, version) in [(serde_json::Value::Null, 1), (pinned, 2)] {
-			let pin = json!({"outcome":"prepared","protocol_version":3,
+			let pin = json!({"outcome":"prepared","protocol_version":4,
 				"generation":{"generation_id":3,"commit_sha":commit},
 				"profile":profile,"assignments":null});
 			let (base, heads) = routed(pin.to_string(), limits()).await;

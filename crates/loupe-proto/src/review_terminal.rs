@@ -191,7 +191,7 @@ mod tests {
 	}
 	#[test]
 	fn payload_carries_agent_from_the_original_worker_span() {
-		let value=decode(r#" { "protocol_version":3, "payload":{"version":1,"terminal_reason":"partial","continuation":"remaining","security_model_notes":"literal\nnotes"} } "#).unwrap();
+		let value=decode(r#" { "protocol_version":4, "payload":{"version":1,"terminal_reason":"partial","continuation":"remaining","security_model_notes":"literal\nnotes"} } "#).unwrap();
 		let _: &SurveyTerminalV1<Agent> = &value.payload;
 		assert_eq!(value.payload.security_model_notes.as_ref().unwrap().expose(), "literal\nnotes");
 		assert!(!format!("{value:?}").contains("remaining"));
@@ -206,19 +206,19 @@ mod tests {
 	}
 	#[test]
 	fn original_keys_versions_and_payload_bounds_are_not_normalized_away() {
-		let valid = r#"{"protocol_version":3,"payload":{"version":1,"terminal_reason":"partial"}}"#;
+		let valid = r#"{"protocol_version":4,"payload":{"version":1,"terminal_reason":"partial"}}"#;
 		assert!(decode(valid).is_ok());
 		for raw in [
-            valid.replace("\"protocol_version\":3","\"protocol_version\":3,\"protocol_version\":3"),
+            valid.replace("\"protocol_version\":4","\"protocol_version\":4,\"protocol_version\":4"),
             valid.replace("\"version\":1","\"version\":1,\"version\":1"),
             valid.replace("\"version\":1","\"version\":2"),
-            valid.replace("\"protocol_version\":3","\"protocol_version\":2"),
+            valid.replace("\"protocol_version\":4","\"protocol_version\":3"),
             valid.replace("\"payload\":{","\"owner\":1,\"payload\":{"),
             valid.replace("\"payload\":{","\"payload\":{\"inventory_dispositions\":[],"),
-            format!("{{\"protocol_version\":3,\"payload\":{{\"version\":1,\"terminal_reason\":\"partial\",\"security_model_notes\":\"{}\"}}}}","\\u0061".repeat(8001)),
+            format!("{{\"protocol_version\":4,\"payload\":{{\"version\":1,\"terminal_reason\":\"partial\",\"security_model_notes\":\"{}\"}}}}","\\u0061".repeat(8001)),
             " ".repeat(128*1024)+valid,
         ] { assert!(decode(&raw).is_err()); }
-		let max=serde_json::json!({"protocol_version":3,"payload":{"version":1,"terminal_reason":"partial","security_model_notes":"a".repeat(8000)}}).to_string();
+		let max=serde_json::json!({"protocol_version":4,"payload":{"version":1,"terminal_reason":"partial","security_model_notes":"a".repeat(8000)}}).to_string();
 		assert!(decode(&max).is_ok());
 	}
 }

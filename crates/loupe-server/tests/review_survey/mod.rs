@@ -5,7 +5,7 @@ use loupe_storage::{generations, review_units, terminal_payloads, unit_holds, St
 use super::*;
 
 fn payload(reason: &str) -> Value {
-	json!({"protocol_version":3,"payload":{"version":1,"terminal_reason":reason,
+	json!({"protocol_version":4,"payload":{"version":1,"terminal_reason":reason,
 		"continuation":"Keep the remaining source work", "security_model_notes":"<script>literal</script>\n```notes```"}})
 }
 
@@ -418,32 +418,32 @@ async fn transport_is_strict_bounded_and_no_store_including_rejections() {
 	let valid = payload("partial").to_string();
 	let cases = [
 		(
-			valid.replace("\"protocol_version\":3", "\"protocol_version\":2"),
-			"3",
+			valid.replace("\"protocol_version\":4", "\"protocol_version\":3"),
+			"4",
 			"identity",
 			StatusCode::BAD_REQUEST,
 		),
 		(
 			valid.replace("\"version\":1", "\"version\":1,\"version\":1"),
-			"3",
+			"4",
 			"identity",
 			StatusCode::BAD_REQUEST,
 		),
 		(
 			valid.replace("\"payload\":{", "\"payload\":{\"inventory_dispositions\":[],"),
-			"3",
+			"4",
 			"identity",
 			StatusCode::BAD_REQUEST,
 		),
 		(
 			valid.replace("\"payload\":{", "\"owner\":1,\"payload\":{"),
-			"3",
+			"4",
 			"identity",
 			StatusCode::BAD_REQUEST,
 		),
-		(valid.clone(), "2", "identity", StatusCode::BAD_REQUEST),
-		(valid.clone(), "3", "gzip", StatusCode::UNSUPPORTED_MEDIA_TYPE),
-		(" ".repeat(128 * 1024) + &valid, "3", "identity", StatusCode::PAYLOAD_TOO_LARGE),
+		(valid.clone(), "3", "identity", StatusCode::BAD_REQUEST),
+		(valid.clone(), "4", "gzip", StatusCode::UNSUPPORTED_MEDIA_TYPE),
+		(" ".repeat(128 * 1024) + &valid, "4", "identity", StatusCode::PAYLOAD_TOO_LARGE),
 	];
 	for (body, version, encoding, expected) in cases {
 		let mut req = Request::post(format!("/v1/jobs/{}/finalize-survey", f.job))
@@ -462,7 +462,7 @@ async fn transport_is_strict_bounded_and_no_store_including_rejections() {
 	}
 	assert_eq!(scalar(&f, "SELECT COUNT(*) FROM job_terminal_receipts"), 0);
 	let mut req = Request::post(format!("/v1/jobs/{}/finalize-survey", f.job))
-		.header(PROTOCOL_VERSION_HEADER, "3")
+		.header(PROTOCOL_VERSION_HEADER, "4")
 		.header(JOB_CAPABILITY_HEADER, &f.token)
 		.header("Content-Type", "application/json")
 		.body(Body::from(valid))

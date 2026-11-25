@@ -1,7 +1,7 @@
 //! The worker decodes phase leases from original Server response bytes
 //! through its lease validator (`loupe_worker::client::fuzz_support`).
 //! Byte zero 0 takes the rest as a whole lease response; 1 splices the rest
-//! in as the `payload` of a fixed protocol-3 lease envelope.
+//! in as the `payload` of a fixed protocol-4 lease envelope.
 //!
 //! This composes with `worker_client_ingress`, which owns the legacy lease
 //! differential, logs and closed errors: a refused phase body must still
@@ -19,7 +19,7 @@ use crate::utils::test_logger;
 
 type Lease = LeaseResponse<Agent, Server>;
 
-const ENVELOPE_HEAD: &str = r#"{"kind":"lease","protocol_version":3,"job_id":1,"job_capability":"fixture","repo_id":1,"repo":{"host":"h","owner":"o","repo":"r","clone_url":"c"},"head_branch":null,"lease_expires_at":1,"scanner_config":null,"payload":"#;
+const ENVELOPE_HEAD: &str = r#"{"kind":"lease","protocol_version":4,"job_id":1,"job_capability":"fixture","repo_id":1,"repo":{"host":"h","owner":"o","repo":"r","clone_url":"c"},"head_branch":null,"lease_expires_at":1,"scanner_config":null,"payload":"#;
 const SURVEY: &str = r#"{"kind":"review_survey","provenance":{"workflow_contract_version":1,"campaign_id":2,"attempt":1,"limits":{"soft_deadline_at":100,"submit_by":100,"hard_deadline_at":200,"token_budget":null,"new_unit_limit":32,"lead_limit":16,"sibling_limit":4}},"context":{"recipe":"ordinary","generation":{"generation_id":3,"commit_sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"profile":{"profile_version":1,"profile_digest":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","profile":{"purpose":"test","areas":[{"name":"parser"}]}},"ordinary_recipe":"coverage","assignments":[{"review_unit_id":5,"assignment_epoch":2,"title":"Review parser","objective":"Check input bounds","source_refs":[{"path":"src/lib.rs","symbol":"parse"}],"depends_on":[4],"closure_criteria":null}]}}"#;
 
 /// A phase payload of a lease response; `None` for legacy and empty leases.

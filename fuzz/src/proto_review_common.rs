@@ -146,11 +146,12 @@ pub(crate) fn closed(_: &[&str]) -> bool {
 }
 
 fn other_versions(accepted: u64) -> Vec<Value> {
-	let mut values: Vec<Value> = [0, 1, 2, 3, 4, u64::from(u16::MAX) + 1, u64::from(u32::MAX) + 1]
-		.into_iter()
-		.filter(|value| *value != accepted)
-		.map(Value::from)
-		.collect();
+	let mut values: Vec<Value> =
+		[0, 1, 2, 3, 4, 5, u64::from(u16::MAX) + 1, u64::from(u32::MAX) + 1]
+			.into_iter()
+			.filter(|value| *value != accepted)
+			.map(Value::from)
+			.collect();
 	values.extend([
 		json!(-1),
 		json!(accepted as f64 + 0.5),

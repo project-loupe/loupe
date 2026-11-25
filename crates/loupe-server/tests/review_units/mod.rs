@@ -5,7 +5,7 @@ use super::*;
 
 const ROUTE: &str = "review-units";
 fn payload(key: &str) -> Value {
-	json!({"protocol_version":3,"client_review_unit_key":key,"title":"Request boundary",
+	json!({"protocol_version":4,"client_review_unit_key":key,"title":"Request boundary",
 		"objective":"Inspect the caller boundary","priority_band":"urgent",
 		"priority_rationale":"Proposed importance, not L1 evidence",
 		"source_refs":[{"path":"z.rs","symbol":"check"}],"depends_on_review_unit_ids":[],
@@ -68,6 +68,33 @@ async fn proposal_preserves_fields_but_does_not_grant_urgent_authority() {
 }
 
 #[tokio::test]
+async fn receipt_stored_under_protocol_3_replays_as_protocol_4() {
+	let (f, _) = ready().await;
+	let request = payload("stored");
+	let reply = post(&f, ROUTE, request.clone()).await;
+	let stored = format!(
+		r#"{{"protocol_version":3,"review_unit_id":{},"assignment_epoch":0,"accepted_priority_band":"normal"}}"#,
+		reply["review_unit_id"]
+	);
+	f.offline
+		.external_corruption(|conn| {
+			assert_eq!(
+				conn.execute(
+					"UPDATE job_checkpoints SET response=?2 WHERE job_id=?1 AND operation='submit_review_unit'",
+					params![f.job, stored],
+				)?,
+				1
+			);
+			Ok(())
+		})
+		.unwrap();
+	let replayed = post(&f, ROUTE, request).await;
+	assert_eq!(replayed["protocol_version"], 4);
+	assert_eq!(replayed, reply);
+	assert_eq!(counts(&f), (1, 1));
+}
+
+#[tokio::test]
 async fn replay_precedes_changed_dependency_ownership_and_concurrent_retries() {
 	let (f, _) = ready().await;
 	let original = post(&f, ROUTE, payload("parent")).await;
@@ -96,7 +123,7 @@ async fn replay_precedes_changed_dependency_ownership_and_concurrent_retries() {
 #[tokio::test]
 async fn source_paths_remain_byte_exact_in_storage_and_replay_identity() {
 	let f = fixture();
-	post(&f, "pin-target", json!({"protocol_version":3,"commit_sha":SHA})).await;
+	post(&f, "pin-target", json!({"protocol_version":4,"commit_sha":SHA})).await;
 	let entries = ["e\u{301}.rs", "é.rs"]
 		.into_iter()
 		.map(|path| ManifestEntry {
@@ -106,8 +133,8 @@ async fn source_paths_remain_byte_exact_in_storage_and_replay_identity() {
 		})
 		.collect::<Vec<_>>();
 	post(&f, "inventory-batches", chunk(&entries, 0, entries.len())).await;
-	post(&f, "seal-inventory", json!({"protocol_version":3})).await;
-	post(&f, "publish-profile", json!({"protocol_version":3,"profile":{"scope":"crate"}})).await;
+	post(&f, "seal-inventory", json!({"protocol_version":4})).await;
+	post(&f, "publish-profile", json!({"protocol_version":4,"profile":{"scope":"crate"}})).await;
 	f.offline.external_corruption(|conn| {
 		let policy=ReviewPolicy::default().snapshot_v2().unwrap().canonical_bytes().unwrap();
 		conn.execute("UPDATE review_campaigns SET effective_policy=?2,effective_policy_digest=?3 WHERE campaign_id=?1",params![f.campaign,std::str::from_utf8(&policy).unwrap(),blake3::hash(&policy).as_bytes().as_slice()])?;
@@ -216,7 +243,7 @@ async fn unit_and_receipt_roll_back_together_on_checkpoint_failure() {
 async fn phase_deadline_and_content_encoding_boundaries_precede_mutation() {
 	let (f, _) = ready().await;
 	let mut encoded = Request::post(format!("/v1/jobs/{}/{ROUTE}", f.job))
-		.header(PROTOCOL_VERSION_HEADER, "3")
+		.header(PROTOCOL_VERSION_HEADER, "4")
 		.header(JOB_CAPABILITY_HEADER, &f.token)
 		.header("content-type", "application/json")
 		.header("content-encoding", "gzip")
@@ -281,13 +308,13 @@ async fn unit_transport_and_authority_reject_before_mutation() {
 		(
 			payload("duplicate")
 				.to_string()
-				.replace("\"protocol_version\":3", "\"protocol_version\":3,\"protocol_version\":3"),
+				.replace("\"protocol_version\":4", "\"protocol_version\":4,\"protocol_version\":4"),
 			StatusCode::BAD_REQUEST,
 		),
 		(" ".repeat(256 * 1024 + 1), StatusCode::PAYLOAD_TOO_LARGE),
 	] {
 		let mut req = Request::post(format!("/v1/jobs/{}/{ROUTE}", f.job))
-			.header(PROTOCOL_VERSION_HEADER, "3")
+			.header(PROTOCOL_VERSION_HEADER, "4")
 			.header(JOB_CAPABILITY_HEADER, &f.token)
 			.header("content-type", "application/json")
 			.body(Body::from(raw))
@@ -297,7 +324,7 @@ async fn unit_transport_and_authority_reject_before_mutation() {
 	}
 	for peer in [None, Some(f.other_peer.clone())] {
 		let mut req = Request::post(format!("/v1/jobs/{}/{ROUTE}", f.job))
-			.header(PROTOCOL_VERSION_HEADER, "3")
+			.header(PROTOCOL_VERSION_HEADER, "4")
 			.header(JOB_CAPABILITY_HEADER, &f.token)
 			.header("content-type", "application/json")
 			.body(Body::from(payload("denied").to_string()))

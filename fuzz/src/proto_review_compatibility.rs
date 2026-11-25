@@ -5,7 +5,7 @@
 //!
 //! The request runs the shared `proto_review_common` oracles, and acceptance
 //! must equal an independent decision: at most 8 KiB, and a JSON document
-//! without duplicate keys whose value is exactly `{"protocol_version":3}`.
+//! without duplicate keys whose value is exactly `{"protocol_version":4}`.
 //! A refusal of an oversized body is 413, of any other body 400.
 
 use loupe_proto::review_compatibility::{ResetGenerationRequest, ResetGenerationResponse};
@@ -18,7 +18,7 @@ use crate::utils::test_logger;
 
 const PROTOCOL: u64 = loupe_proto::PROTOCOL_VERSION as u64;
 const LIMIT: usize = 8192;
-const SEED: &[u8] = br#"{"protocol_version":3}"#;
+const SEED: &[u8] = br#"{"protocol_version":4}"#;
 
 fn reset(raw: &[u8]) -> Option<ResetGenerationRequest> {
 	reset_generation(raw).ok()
@@ -162,11 +162,11 @@ mod tests {
 			SEED.to_vec(),
 			padded.clone(),
 			[padded.as_slice(), b" "].concat(),
-			br#"{"protocol_version":3,"protocol_version":3}"#.to_vec(),
-			br#"{"protocol_version":3,"actor":"x"}"#.to_vec(),
-			br#"{"protocol_version":2}"#.to_vec(),
+			br#"{"protocol_version":4,"protocol_version":4}"#.to_vec(),
+			br#"{"protocol_version":4,"actor":"x"}"#.to_vec(),
+			br#"{"protocol_version":3}"#.to_vec(),
 			b"{}".to_vec(),
-			b"[3]".to_vec(),
+			b"[4]".to_vec(),
 		] {
 			do_test(&[&[0][..], &raw].concat());
 		}

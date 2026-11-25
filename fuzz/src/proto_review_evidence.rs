@@ -193,7 +193,7 @@ mod tests {
 		let seed = String::from_utf8(seed).unwrap_or_else(|_| panic!("UTF-8 seed"));
 		for raw in [
 			seed.replace("\"lead-1\"", "\"-lead\""),
-			seed.replace("\"protocol_version\":3", "\"protocol_version\":4"),
+			seed.replace("\"protocol_version\":4", "\"protocol_version\":5"),
 			seed.replacen('{', "{\"extra\":1,", 1),
 		] {
 			assert!(lead(raw.as_bytes()).is_none());

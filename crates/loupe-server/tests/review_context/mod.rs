@@ -21,7 +21,7 @@ async fn ready() -> (Fixture, i64) {
 
 async fn get(f: &Fixture, route: &str) -> (StatusCode, Value) {
 	let mut req = Request::get(format!("/v1/jobs/{}/{route}", f.job))
-		.header(PROTOCOL_VERSION_HEADER, "3")
+		.header(PROTOCOL_VERSION_HEADER, "4")
 		.header(JOB_CAPABILITY_HEADER, &f.token)
 		.body(Body::empty())
 		.unwrap();
@@ -252,7 +252,7 @@ async fn context_transport_rejects_unknown_duplicate_oversized_and_encoded_input
 	for route in ["limits", "lead-candidates?query=auth"] {
 		for (body, encoding) in [("x", None), ("", Some("gzip"))] {
 			let mut req = Request::get(format!("/v1/jobs/{}/{route}", f.job))
-				.header(PROTOCOL_VERSION_HEADER, "3")
+				.header(PROTOCOL_VERSION_HEADER, "4")
 				.header(JOB_CAPABILITY_HEADER, &f.token);
 			if let Some(encoding) = encoding {
 				req = req.header("content-encoding", encoding);
@@ -326,7 +326,7 @@ async fn candidate_limit_and_response_boundary_apply_to_complete_projection() {
 	})
 	.unwrap();
 	let mut req = Request::get(format!("/v1/jobs/{}/lead-candidates?query=auth&limit=20", f.job))
-		.header(PROTOCOL_VERSION_HEADER, "3")
+		.header(PROTOCOL_VERSION_HEADER, "4")
 		.header(JOB_CAPABILITY_HEADER, &f.token)
 		.body(Body::empty())
 		.unwrap();

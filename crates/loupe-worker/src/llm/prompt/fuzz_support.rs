@@ -102,7 +102,7 @@ fn phase_lease(
 		"hard_deadline_at":2800,"token_budget":7,"new_unit_limit":32,"lead_limit":16,
 		"sibling_limit":4}});
 	let original = serde_json::to_vec(&serde_json::json!({
-		"kind":"lease","protocol_version":3,"job_id":9,"job_capability":"test-capability",
+		"kind":"lease","protocol_version":4,"job_id":9,"job_capability":"test-capability",
 		"repo_id":17,"repo":{"host":"invalid.test","owner":"t","repo":"t","clone_url":"file:///x"},
 		"head_branch":null,"lease_expires_at":200,"scanner_config":null,"payload":payload
 	}))
@@ -118,7 +118,7 @@ fn phase_lease(
 fn phase_limits(quotas: [(u64, u64); 4]) -> loupe_proto::review_api::PhaseLimitsResponse {
 	let [units, leads, siblings, queries] =
 		quotas.map(|(limit, remaining)| serde_json::json!({"limit":limit,"remaining":remaining}));
-	serde_json::from_value(serde_json::json!({"protocol_version":3,
+	serde_json::from_value(serde_json::json!({"protocol_version":4,
 		"soft_deadline_at":2500,"submit_by":2500,"hard_deadline_at":2800,
 		"remaining_seconds":1800,"new_units":units,"leads":leads,"siblings":siblings,
 		"candidate_queries":queries,"campaign_jobs_limit":10,

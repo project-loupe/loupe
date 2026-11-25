@@ -1,7 +1,7 @@
 //! Strict object shape for JSON request bodies.
 //!
 //! serde's derived struct impls also accept the sequence of field values,
-//! e.g. `[3]` for `{"protocol_version":3}`, and the variant content of a
+//! e.g. `[4]` for `{"protocol_version":4}`, and the variant content of a
 //! tagged enum is buffered and decoded the same way. [`objects_only`]
 //! compares the original bytes with the decoded value's own serialization
 //! and refuses any position where the value serializes to an object but the

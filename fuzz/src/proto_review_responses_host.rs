@@ -114,9 +114,9 @@ pub unsafe extern "C" fn proto_review_responses_host_run(data: *const u8, datale
 mod tests {
 	use super::*;
 
-	pub(super) const PIN: &str = r#"{"outcome":"prepared","protocol_version":3,"generation":{"generation_id":3,"commit_sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"profile":{"profile_version":1,"profile_digest":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","profile":{"purpose":"test"}},"assignments":[{"review_unit_id":5,"assignment_epoch":2,"title":"Review parser","objective":"Check input bounds","source_refs":[{"path":"src/lib.rs","symbol":"parse"}],"depends_on":[4],"closure_criteria":null}]}"#;
-	pub(super) const PROGRESS: &str = r#"{"protocol_version":3,"expected_entry_count":2,"expected_digest":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","received_entry_count":1,"received_canonical_bytes":80,"sealed":false}"#;
-	pub(super) const PROFILE: &str = r#"{"protocol_version":3,"profile_version":1,"profile_digest":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}"#;
+	pub(super) const PIN: &str = r#"{"outcome":"prepared","protocol_version":4,"generation":{"generation_id":3,"commit_sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"profile":{"profile_version":1,"profile_digest":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","profile":{"purpose":"test"}},"assignments":[{"review_unit_id":5,"assignment_epoch":2,"title":"Review parser","objective":"Check input bounds","source_refs":[{"path":"src/lib.rs","symbol":"parse"}],"depends_on":[4],"closure_criteria":null}]}"#;
+	pub(super) const PROGRESS: &str = r#"{"protocol_version":4,"expected_entry_count":2,"expected_digest":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","received_entry_count":1,"received_canonical_bytes":80,"sealed":false}"#;
+	pub(super) const PROFILE: &str = r#"{"protocol_version":4,"profile_version":1,"profile_digest":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}"#;
 
 	#[test]
 	fn seeds_exercise_admission_and_refusal() {

@@ -342,11 +342,11 @@ mod tests {
 	}
 
 	const CONTROL: &str =
-		r#"{"protocol_version":3,"job_id":7,"state":"queued","eligible_at":null}"#;
+		r#"{"protocol_version":4,"job_id":7,"state":"queued","eligible_at":null}"#;
 	const CONFLICT: &str =
-		r#"{"protocol_version":3,"error":{"code":"checkpoint_conflict","detail":null}}"#;
+		r#"{"protocol_version":4,"error":{"code":"checkpoint_conflict","detail":null}}"#;
 	const INTERNAL: &str =
-		r#"{"protocol_version":3,"error":{"code":"internal_error","detail":null}}"#;
+		r#"{"protocol_version":4,"error":{"code":"internal_error","detail":null}}"#;
 
 	struct Seen {
 		head: String,
@@ -390,19 +390,19 @@ mod tests {
 					Reply::Drop => drop(stream),
 					Reply::Status(status, body) => {
 						let response = format!(
-							"HTTP/1.1 {status} X\r\nX-Loupe-Protocol: 3\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+							"HTTP/1.1 {status} X\r\nX-Loupe-Protocol: 4\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
 							body.len()
 						);
 						stream.write_all(response.as_bytes()).await.unwrap();
 					},
 					Reply::Truncated => {
-						let response = "HTTP/1.1 200 OK\r\nX-Loupe-Protocol: 3\r\ncontent-type: application/json\r\ncontent-length: 100\r\nconnection: close\r\n\r\n{\"job";
+						let response = "HTTP/1.1 200 OK\r\nX-Loupe-Protocol: 4\r\ncontent-type: application/json\r\ncontent-length: 100\r\nconnection: close\r\n\r\n{\"job";
 						stream.write_all(response.as_bytes()).await.unwrap();
 					},
 					Reply::Oversized => {
 						let length = loupe_http::MAX_RESPONSE_BYTES + 1;
 						let head = format!(
-							"HTTP/1.1 200 OK\r\nX-Loupe-Protocol: 3\r\ncontent-type: application/json\r\ncontent-length: {length}\r\nconnection: close\r\n\r\n"
+							"HTTP/1.1 200 OK\r\nX-Loupe-Protocol: 4\r\ncontent-type: application/json\r\ncontent-length: {length}\r\nconnection: close\r\n\r\n"
 						);
 						stream.write_all(head.as_bytes()).await.unwrap();
 						let _ = stream.write_all(&vec![b' '; length]).await;
@@ -434,10 +434,10 @@ mod tests {
 	fn assert_identical_tries(seen: &[Seen], tries: usize) {
 		assert_eq!(seen.len(), tries);
 		for try_ in seen {
-			assert_eq!(try_.body, br#"{"protocol_version":3,"outcome":"failed","error":null}"#);
+			assert_eq!(try_.body, br#"{"protocol_version":4,"outcome":"failed","error":null}"#);
 			let head = try_.head.to_ascii_lowercase();
 			assert!(head.starts_with("post /v1/jobs/7/complete "), "{head}");
-			assert_eq!(head.matches("\r\nx-loupe-protocol: 3").count(), 1, "{head}");
+			assert_eq!(head.matches("\r\nx-loupe-protocol: 4").count(), 1, "{head}");
 			assert_eq!(head.matches("\r\ncontent-type: application/json").count(), 1);
 			assert_eq!(head.matches("\r\nx-loupe-job-capability: phase-capability").count(), 1);
 		}

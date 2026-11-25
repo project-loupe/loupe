@@ -64,14 +64,14 @@ fn lead(key: &str, anchor: &str, unit: Option<(i64, i64)>) -> Value {
 		evidence["review_unit_id"] = json!(unit);
 		evidence["assignment_epoch"] = json!(epoch);
 	}
-	json!({"protocol_version":3,"client_lead_key":key,"evidence":evidence})
+	json!({"protocol_version":4,"client_lead_key":key,"evidence":evidence})
 }
 fn urgent(value: &mut Value) {
 	value["evidence"]["invariant_or_boundary"] = json!("public authentication boundary");
 	value["evidence"]["priority_proposal"] = json!({"impact":"critical","access":"remote","reachability":"traced","boundary_refs":[{"path":"z.rs"}],"rationale":"Reachable high impact bypass"});
 }
 fn result(key: &str, unit: i64, epoch: i64, leads: &[i64]) -> Value {
-	json!({"protocol_version":3,"client_result_key":key,"result":{"format":"loupe.unit_result","version":1,"review_unit_id":unit,"assignment_epoch":epoch,"disposition":if leads.is_empty(){"no_lead_found"}else{"lead_created"},"inspected_refs":[{"path":"z.rs"}],"created_lead_ids":leads,"counterevidence":"Reviewed the guard","proof_gaps":"No unresolved gap"}})
+	json!({"protocol_version":4,"client_result_key":key,"result":{"format":"loupe.unit_result","version":1,"review_unit_id":unit,"assignment_epoch":epoch,"disposition":if leads.is_empty(){"no_lead_found"}else{"lead_created"},"inspected_refs":[{"path":"z.rs"}],"created_lead_ids":leads,"counterevidence":"Reviewed the guard","proof_gaps":"No unresolved gap"}})
 }
 fn count(f: &Fixture, op: Operation) -> i64 {
 	f.offline
@@ -339,7 +339,7 @@ async fn source_membership_and_duplicate_hint_issuance_have_no_existence_oracle(
 	absent["evidence"]["duplicate_hint"]["lead_id"] = json!(999999);
 	assert_eq!(request(&f, f.job, "leads", absent).await, unissued);
 	let mut get = Request::get(format!("/v1/jobs/{}/lead-candidates?query=candidate", f.job))
-		.header(PROTOCOL_VERSION_HEADER, "3")
+		.header(PROTOCOL_VERSION_HEADER, "4")
 		.header(JOB_CAPABILITY_HEADER, &f.token)
 		.body(Body::empty())
 		.unwrap();
@@ -471,12 +471,12 @@ async fn strict_duplicate_fields_encoding_and_actual_stream_bounds_are_enforced(
 	] {
 		let raw = payload.to_string();
 		for raw in [
-			raw.replace("\"protocol_version\":3", "\"protocol_version\":3,\"protocol_version\":3"),
+			raw.replace("\"protocol_version\":4", "\"protocol_version\":4,\"protocol_version\":4"),
 			raw.replace("\"version\":1", "\"version\":1,\"version\":1"),
 			raw.replacen('{', "{\"unknown\":true,", 1),
 		] {
 			let mut req = Request::post(format!("/v1/jobs/{}/{route}", f.job))
-				.header(PROTOCOL_VERSION_HEADER, "3")
+				.header(PROTOCOL_VERSION_HEADER, "4")
 				.header(JOB_CAPABILITY_HEADER, &f.token)
 				.header("content-type", "application/json")
 				.body(Body::from(raw))
@@ -488,7 +488,7 @@ async fn strict_duplicate_fields_encoding_and_actual_stream_bounds_are_enforced(
 			assert!(to_bytes(response.into_body(), 4096).await.is_ok());
 		}
 		let mut encoded = Request::post(format!("/v1/jobs/{}/{route}", f.job))
-			.header(PROTOCOL_VERSION_HEADER, "3")
+			.header(PROTOCOL_VERSION_HEADER, "4")
 			.header(JOB_CAPABILITY_HEADER, &f.token)
 			.header("content-type", "application/json")
 			.header("content-encoding", "gzip")
@@ -504,7 +504,7 @@ async fn strict_duplicate_fields_encoding_and_actual_stream_bounds_are_enforced(
 			.into(),
 		);
 		let mut req = Request::post(format!("/v1/jobs/{}/{route}", f.job))
-			.header(PROTOCOL_VERSION_HEADER, "3")
+			.header(PROTOCOL_VERSION_HEADER, "4")
 			.header(JOB_CAPABILITY_HEADER, &f.token)
 			.header("content-type", "application/json")
 			.header("content-length", "1")
@@ -518,7 +518,7 @@ async fn strict_duplicate_fields_encoding_and_actual_stream_bounds_are_enforced(
 	let mut raw = lead("boundary", "boundary", None).to_string();
 	raw.push_str(&" ".repeat(256 * 1024 - raw.len()));
 	let mut req = Request::post(format!("/v1/jobs/{}/leads", f.job))
-		.header(PROTOCOL_VERSION_HEADER, "3")
+		.header(PROTOCOL_VERSION_HEADER, "4")
 		.header(JOB_CAPABILITY_HEADER, &f.token)
 		.header("content-type", "application/json")
 		.body(Body::from(raw))
@@ -551,15 +551,15 @@ async fn encrypted_restart_keeps_lead_result_receipts_and_completed_provenance()
 #[tokio::test]
 async fn evidence_source_identity_does_not_normalize_git_paths() {
 	let f = fixture();
-	post(&f, "pin-target", json!({"protocol_version":3,"commit_sha":SHA})).await;
+	post(&f, "pin-target", json!({"protocol_version":4,"commit_sha":SHA})).await;
 	let entries = vec![ManifestEntry {
 		raw_path: "e\u{301}.rs".as_bytes().to_vec(),
 		git_mode: 0o100644,
 		object_id: [0xaa; 20],
 	}];
 	post(&f, "inventory-batches", chunk(&entries, 0, 1)).await;
-	post(&f, "seal-inventory", json!({"protocol_version":3})).await;
-	post(&f, "publish-profile", json!({"protocol_version":3,"profile":{}})).await;
+	post(&f, "seal-inventory", json!({"protocol_version":4})).await;
+	post(&f, "publish-profile", json!({"protocol_version":4,"profile":{}})).await;
 	policy(&f, 16);
 	let mut submission = lead("nfd", "identity", None);
 	submission["evidence"]["source_refs"] = json!([{"path":"e\u{301}.rs"}]);
@@ -854,7 +854,7 @@ async fn accepted_evidence_corruption_still_fails_integrity_checks() {
 // Pending frozen I12/I13 join; all original end-to-end assertions retained.
 async fn bootstrap_checkpoint_and_terminal_routes_form_one_public_flow() {
 	let (f, _) = ready().await;
-	let created=post(&f,"review-units",json!({"protocol_version":3,"client_review_unit_key":"public-unit","title":"Entry boundary","objective":"Inspect the caller","priority_band":"normal","source_refs":[{"path":"z.rs"}]})).await;
+	let created=post(&f,"review-units",json!({"protocol_version":4,"client_review_unit_key":"public-unit","title":"Entry boundary","objective":"Inspect the caller","priority_band":"normal","source_refs":[{"path":"z.rs"}]})).await;
 	let unit = created["review_unit_id"].as_i64().unwrap();
 	let submitted = post(&f, "leads", lead("public-lead", "boundary", Some((unit, 0)))).await;
 	let lead = submitted["lead_id"].as_i64().unwrap();
@@ -863,10 +863,10 @@ async fn bootstrap_checkpoint_and_terminal_routes_form_one_public_flow() {
 		("z.rs", "mapped", json!([{"review_unit_id":unit,"assignment_epoch":0}])),
 		("a%FF", "context", json!([])),
 	] {
-		post(&f,"inventory-dispositions",json!({"protocol_version":3,"client_inventory_disposition_key":if path=="z.rs"{"source"}else{"context"},"source_path":path,"expected_revision":0,"disposition":disposition,"reason":"Reviewed scope","mappings":mappings})).await;
+		post(&f,"inventory-dispositions",json!({"protocol_version":4,"client_inventory_disposition_key":if path=="z.rs"{"source"}else{"context"},"source_path":path,"expected_revision":0,"disposition":disposition,"reason":"Reviewed scope","mappings":mappings})).await;
 	}
 	let terminal =
-		json!({"protocol_version":3,"payload":{"version":1,"terminal_reason":"completed"}});
+		json!({"protocol_version":4,"payload":{"version":1,"terminal_reason":"completed"}});
 	let receipt = post(&f, "finalize-survey", terminal.clone()).await;
 	assert_eq!(receipt["receipt"]["summary"]["missing_results"], 0);
 	assert_eq!(receipt["receipt"]["summary"]["unresolved_inventory"], 0);

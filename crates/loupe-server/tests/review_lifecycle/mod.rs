@@ -39,7 +39,7 @@ async fn legacy_admin_recovery_excludes_canonical_phase_findings() {
 		&f,
 		&admin,
 		"/v1/findings/retry-verify",
-		json!({"protocol_version":3,"dry_run":false,"include_inconclusive":true}),
+		json!({"protocol_version":4,"dry_run":false,"include_inconclusive":true}),
 	)
 	.await;
 	assert_eq!(status, StatusCode::OK, "{value}");
@@ -74,14 +74,14 @@ async fn phase_failure_requeues_same_job_and_revokes_attempt_state() {
 		&f,
 		f.job,
 		"complete",
-		json!({"protocol_version":3,"outcome":"failed","error":"host process failed"}),
+		json!({"protocol_version":4,"outcome":"failed","error":"host process failed"}),
 	)
 	.await;
 	assert_eq!(status, StatusCode::OK, "{value}");
 	assert_eq!(value["state"], "queued");
 	f.offline.external_corruption(|conn| {let (state,cap,prepared,attempts):(String,Option<Vec<u8>>,Option<i64>,i64)=conn.query_row("SELECT state,job_capability_hash,prepared_attempt,attempts FROM jobs WHERE id=?1",[f.job],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)))?;assert_eq!(state,"queued");assert!(cap.is_none()&&prepared.is_none());assert_eq!(attempts,1);Ok(())}).unwrap();
 	assert_eq!(
-		request(&f, f.job, "complete", json!({"protocol_version":3,"outcome":"failed"})).await.0,
+		request(&f, f.job, "complete", json!({"protocol_version":4,"outcome":"failed"})).await.0,
 		StatusCode::FORBIDDEN
 	);
 }
@@ -98,7 +98,7 @@ async fn legacy_admin_recovery_does_not_downgrade_missing_phase_details() {
 		&f,
 		&admin,
 		"/v1/findings/retry-verify",
-		json!({"protocol_version":3,"dry_run":false,"include_inconclusive":true}),
+		json!({"protocol_version":4,"dry_run":false,"include_inconclusive":true}),
 	)
 	.await;
 	assert_eq!(status, StatusCode::OK, "{value}");
@@ -141,11 +141,11 @@ async fn phase_heartbeat_clamps_to_live_report_grace_without_domain_authority() 
 			Ok(())
 		})
 		.unwrap();
-	let (status, value) = request(&f, f.job, "heartbeat", json!({"protocol_version":3})).await;
+	let (status, value) = request(&f, f.job, "heartbeat", json!({"protocol_version":4})).await;
 	assert_eq!(status, StatusCode::OK, "{value}");
 	assert_eq!(value["lease_expires_at"], deadline + 30);
 	assert_eq!(
-		request(&f, f.job, "publish-profile", json!({"protocol_version":3,"profile":{}})).await.0,
+		request(&f, f.job, "publish-profile", json!({"protocol_version":4,"profile":{}})).await.0,
 		StatusCode::FORBIDDEN
 	);
 }
@@ -156,7 +156,7 @@ async fn raw_control(
 ) -> (StatusCode, Value) {
 	let mut builder = Request::post(format!("/v1/jobs/{job}/{route}"))
 		.header("content-type", "application/json")
-		.header(PROTOCOL_VERSION_HEADER, "3");
+		.header(PROTOCOL_VERSION_HEADER, "4");
 	if let Some(token) = token {
 		builder = builder.header(JOB_CAPABILITY_HEADER, token);
 	}
@@ -198,7 +198,7 @@ async fn failure_reporting_ignores_preparation_and_safely_blocks_invalid_payload
 			};Ok(())
 		}).unwrap();
 		let (status, value) =
-			request(&f, f.job, "complete", json!({"protocol_version":3,"outcome":"failed"})).await;
+			request(&f, f.job, "complete", json!({"protocol_version":4,"outcome":"failed"})).await;
 		assert_eq!(status, StatusCode::OK, "{case}: {value}");
 		assert_eq!(value["state"], if case == "unpinned" { "queued" } else { "failed" }, "{case}");
 	}
@@ -209,11 +209,11 @@ async fn phase_control_rejects_success_checkout_override_duplicates_encoding_and
 	let f = fixture();
 	v2(&f);
 	for raw in [
-		r#"{"protocol_version":3,"outcome":"succeeded"}"#,
-		r#"{"protocol_version":3,"outcome":"failed","head_sha":null}"#,
-		r#"{"protocol_version":3,"outcome":"failed","extra":true}"#,
-		r#"{"protocol_version":3,"protocol_version":3,"outcome":"failed"}"#,
-		r#"{"protocol_version":2,"outcome":"failed"}"#,
+		r#"{"protocol_version":4,"outcome":"succeeded"}"#,
+		r#"{"protocol_version":4,"outcome":"failed","head_sha":null}"#,
+		r#"{"protocol_version":4,"outcome":"failed","extra":true}"#,
+		r#"{"protocol_version":4,"protocol_version":4,"outcome":"failed"}"#,
+		r#"{"protocol_version":3,"outcome":"failed"}"#,
 	] {
 		assert_eq!(
 			raw_control(&f, f.job, "complete", Body::from(raw), Some(&f.token), &f.peer, None)
@@ -231,7 +231,7 @@ async fn phase_control_rejects_success_checkout_override_duplicates_encoding_and
 			&f,
 			f.job,
 			"complete",
-			Body::from(r#"{"protocol_version":3,"outcome":"failed"}"#),
+			Body::from(r#"{"protocol_version":4,"outcome":"failed"}"#),
 			Some(&f.token),
 			&f.peer,
 			Some("gzip")
@@ -265,9 +265,9 @@ async fn unauthorized_control_has_no_job_existence_oracle_and_old_attempt_cannot
 	v2(&f);
 	for route in ["heartbeat", "complete"] {
 		let payload = if route == "heartbeat" {
-			json!({"protocol_version":3})
+			json!({"protocol_version":4})
 		} else {
-			json!({"protocol_version":3,"outcome":"failed"})
+			json!({"protocol_version":4,"outcome":"failed"})
 		}
 		.to_string();
 		let wrong = "b".repeat(43);
@@ -289,13 +289,13 @@ async fn unauthorized_control_has_no_job_existence_oracle_and_old_attempt_cannot
 		}
 	}
 	assert_eq!(
-		request(&f, f.job, "complete", json!({"protocol_version":3,"outcome":"failed"})).await.0,
+		request(&f, f.job, "complete", json!({"protocol_version":4,"outcome":"failed"})).await.0,
 		StatusCode::OK
 	);
 	f.offline.external_corruption(|conn| {conn.execute("UPDATE jobs SET state='leased',attempts=2,worker_id=?2,lease_expires_at=?3,hard_deadline_at=?3,job_capability_hash=?4 WHERE id=?1",params![f.job,f.worker,now()+3600,blake3::hash("b".repeat(43).as_bytes()).as_bytes().as_slice()])?;Ok(())}).unwrap();
 	for route in ["complete", "heartbeat"] {
 		assert_eq!(
-			request(&f, f.job, route, json!({"protocol_version":3,"outcome":"failed"})).await.0,
+			request(&f, f.job, route, json!({"protocol_version":4,"outcome":"failed"})).await.0,
 			StatusCode::FORBIDDEN
 		);
 	}
@@ -453,7 +453,7 @@ async fn admin_cancellation_bypasses_malformed_payload_and_refuses_legacy_retry(
 	assert_eq!(status, StatusCode::OK, "{value}");
 	assert_eq!(value["state"], "cancelled");
 	assert_eq!(
-		request(&f, f.job, "heartbeat", json!({"protocol_version":3})).await.0,
+		request(&f, f.job, "heartbeat", json!({"protocol_version":4})).await.0,
 		StatusCode::FORBIDDEN
 	);
 	f.offline
@@ -492,12 +492,12 @@ async fn legacy_empty_heartbeat_and_successful_completion_are_unchanged() {
 	heartbeat.extensions_mut().insert(f.peer.clone());
 	let (status, value) = response(&f, heartbeat).await;
 	assert_eq!(status, StatusCode::OK, "{value}");
-	assert_eq!(value["protocol_version"], 3);
+	assert_eq!(value["protocol_version"], 4);
 	let (status, value) = request(
 		&f,
 		f.job,
 		"complete",
-		json!({"protocol_version":3,"outcome":"succeeded","head_sha":SHA}),
+		json!({"protocol_version":4,"outcome":"succeeded","head_sha":SHA}),
 	)
 	.await;
 	assert_eq!(status, StatusCode::NO_CONTENT, "{value}");
@@ -516,7 +516,7 @@ async fn exhausted_verification_keeps_canonical_evidence_and_blocks_only_admitte
 		Ok(())
 	}).unwrap();
 	let (status, value) =
-		request(&f, f.job, "complete", json!({"protocol_version":3,"outcome":"failed"})).await;
+		request(&f, f.job, "complete", json!({"protocol_version":4,"outcome":"failed"})).await;
 	assert_eq!(status, StatusCode::OK, "{value}");
 	assert_eq!(value["state"], "failed");
 	f.offline
@@ -564,7 +564,7 @@ async fn failure_and_assigned_work_blocking_roll_back_together() {
 		conn.execute_batch("CREATE TRIGGER fail_defer BEFORE UPDATE OF status ON review_units BEGIN SELECT RAISE(ABORT,'injected unit failure'); END;")?;Ok(())
 	}).unwrap();
 	assert_eq!(
-		request(&f, f.job, "complete", json!({"protocol_version":3,"outcome":"failed"})).await.0,
+		request(&f, f.job, "complete", json!({"protocol_version":4,"outcome":"failed"})).await.0,
 		StatusCode::INTERNAL_SERVER_ERROR
 	);
 	f.offline.external_corruption(|conn| {

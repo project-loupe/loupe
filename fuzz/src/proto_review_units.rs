@@ -18,7 +18,7 @@ use crate::utils::input::ByteSource;
 use crate::utils::test_logger;
 
 const PROTOCOL: u64 = loupe_proto::PROTOCOL_VERSION as u64;
-const SEED: &[u8] = br#"{"protocol_version":3,"client_review_unit_key":"unit-1","title":"Parser bounds","objective":"Check every parser bound","priority_band":"high","priority_rationale":"Reachable from input","source_refs":[{"path":"src/lib.rs","symbol":"parse"}],"depends_on_review_unit_ids":[2,3],"closure_criteria":"Each bound has a test","semantic_context":null}"#;
+const SEED: &[u8] = br#"{"protocol_version":4,"client_review_unit_key":"unit-1","title":"Parser bounds","objective":"Check every parser bound","priority_band":"high","priority_rationale":"Reachable from input","source_refs":[{"path":"src/lib.rs","symbol":"parse"}],"depends_on_review_unit_ids":[2,3],"closure_criteria":"Each bound has a test","semantic_context":null}"#;
 
 fn decode(raw: &[u8]) -> Option<ReviewUnitRequest<Agent, Worker>> {
 	review_request(ReviewUnitRequestDecoder, raw).ok()

@@ -173,7 +173,7 @@ mod tests {
 		decode(value)
 	}
 	fn request() -> serde_json::Value {
-		json!({"protocol_version":3,"client_inventory_disposition_key":"entry-a","source_path":"a.rs","expected_revision":0,"disposition":"mapped","mappings":[{"review_unit_id":1,"assignment_epoch":0}]})
+		json!({"protocol_version":4,"client_inventory_disposition_key":"entry-a","source_path":"a.rs","expected_revision":0,"disposition":"mapped","mappings":[{"review_unit_id":1,"assignment_epoch":0}]})
 	}
 	#[test]
 	fn strict_bounds_and_variant_requirements() {
@@ -181,7 +181,7 @@ mod tests {
 		assert!(decode(valid.clone()).is_ok());
 		for (field, value) in [
 			("unexpected", json!(1)),
-			("protocol_version", json!(2)),
+			("protocol_version", json!(3)),
 			("expected_revision", json!(-1)),
 			("source_path", json!("../a")),
 			("mappings", json!([])),

@@ -94,7 +94,7 @@ pub async fn admin(state: &AppState, finding: i64, action: &str) -> StatusCode {
 	);
 	registry::bootstrap_admin(&state.db, &loupe_tls::cert_fingerprint(peer.0.as_ref()), 0).unwrap();
 	let mut request = Request::post(format!("/v1/findings/{finding}/{action}"))
-		.header(loupe_proto::PROTOCOL_VERSION_HEADER, "3")
+		.header(loupe_proto::PROTOCOL_VERSION_HEADER, "4")
 		.body(Body::empty())
 		.unwrap();
 	request.extensions_mut().insert(peer);

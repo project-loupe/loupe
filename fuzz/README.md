@@ -309,7 +309,7 @@ Implemented targets (each corpus includes valid and malformed inputs):
 | `core_text_repo_path` | Strict path invariants and independent legacy DTO/MCP acceptance, preserving documented disagreements |
 | `proto_dto` | All 36 public DTO types and enum variants, field-preserving round trips, capability redaction and independent LLM submission admission |
 | `proto_review_api` | Pin, inventory batch, seal and profile request decoders plus control responses against independent JSON: canonical re-decode, unknown fields, version pins, array form |
-| `proto_review_compatibility` | Generation reset decoder: exact `{"protocol_version":3}` admission; array form refused |
+| `proto_review_compatibility` | Generation reset decoder: exact `{"protocol_version":4}` admission; array form refused |
 | `proto_review_drilldown` | Drilldown terminal request decoder and receipt response; shared request oracle and sized payloads |
 | `proto_review_evidence` | Lead and unit-result checkpoint decoders; shared request oracle and evidence byte caps |
 | `proto_review_inventory` | Inventory disposition decoder; shared request oracle |

@@ -137,7 +137,7 @@ mod tests {
 	use super::*;
 	#[test]
 	fn failure_reason_preserves_existing_semantic_raw_allowance() {
-		let raw=serde_json::json!({"protocol_version":3,"outcome":"failed","error":"e\u{301}".repeat(700)}).to_string();
+		let raw=serde_json::json!({"protocol_version":4,"outcome":"failed","error":"e\u{301}".repeat(700)}).to_string();
 		let result = failure(&raw);
 		assert!(
 			result.is_ok(),
@@ -151,31 +151,31 @@ mod tests {
 	#[test]
 	fn failure_is_strict_bounded_and_cannot_override_checkout_or_succeed() {
 		for raw in [
-			r#"{"protocol_version":3,"outcome":"succeeded"}"#,
-			r#"{"protocol_version":3,"outcome":"failed","head_sha":null}"#,
-			r#"{"protocol_version":3,"outcome":"failed","extra":true}"#,
-			r#"{"protocol_version":3,"protocol_version":3,"outcome":"failed"}"#,
-			r#"{"protocol_version":2,"outcome":"failed"}"#,
+			r#"{"protocol_version":4,"outcome":"succeeded"}"#,
+			r#"{"protocol_version":4,"outcome":"failed","head_sha":null}"#,
+			r#"{"protocol_version":4,"outcome":"failed","extra":true}"#,
+			r#"{"protocol_version":4,"protocol_version":4,"outcome":"failed"}"#,
+			r#"{"protocol_version":3,"outcome":"failed"}"#,
 			r#"{"outcome":"failed"}"#,
 		] {
 			assert!(failure(raw).is_err(), "{raw}");
 		}
 		let good =
-			serde_json::json!({"protocol_version":3,"outcome":"failed","error":"a".repeat(1000)});
+			serde_json::json!({"protocol_version":4,"outcome":"failed","error":"a".repeat(1000)});
 		assert!(failure(&good.to_string()).is_ok());
 		let too_long =
-			serde_json::json!({"protocol_version":3,"outcome":"failed","error":"a".repeat(1001)});
+			serde_json::json!({"protocol_version":4,"outcome":"failed","error":"a".repeat(1001)});
 		assert!(failure(&too_long.to_string()).is_err());
 	}
 	#[test]
 	fn phase_heartbeat_requires_exact_version_only() {
-		assert!(serde_json::from_str::<PhaseHeartbeatRequest>(r#"{"protocol_version":3}"#).is_ok());
+		assert!(serde_json::from_str::<PhaseHeartbeatRequest>(r#"{"protocol_version":4}"#).is_ok());
 		for raw in [
 			"",
 			"{}",
-			r#"{"protocol_version":2}"#,
-			r#"{"protocol_version":3,"extra":null}"#,
-			r#"{"protocol_version":3,"protocol_version":3}"#,
+			r#"{"protocol_version":3}"#,
+			r#"{"protocol_version":4,"extra":null}"#,
+			r#"{"protocol_version":4,"protocol_version":4}"#,
 		] {
 			assert!(serde_json::from_str::<PhaseHeartbeatRequest>(raw).is_err());
 		}

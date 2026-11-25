@@ -519,7 +519,7 @@ mod tests {
 	#[test]
 	fn lease_review_advertisements_reach_the_typed_request() {
 		use loupe_proto::review_lease::ReviewCapability;
-		let body = br#"{"protocol_version":3,"capabilities":["verify:secrets"],"review_capabilities":["review:survey:v1","review:drilldown:v1","review:verify:v1"],"wait_seconds":7}"#;
+		let body = br#"{"protocol_version":4,"capabilities":["verify:secrets"],"review_capabilities":["review:survey:v1","review:drilldown:v1","review:verify:v1"],"wait_seconds":7}"#;
 		let output = worker_fixture(body).validate(LeaseRequestDecoder).unwrap();
 		assert_eq!(
 			output.review_capabilities.as_slice(),
@@ -528,7 +528,7 @@ mod tests {
 		);
 		assert_eq!(output.capabilities[0].expose(), "verify:secrets");
 		assert_eq!(output.wait_seconds, 7);
-		let defaulted = worker_fixture(br#"{"protocol_version":3,"capabilities":[]}"#)
+		let defaulted = worker_fixture(br#"{"protocol_version":4,"capabilities":[]}"#)
 			.validate(LeaseRequestDecoder)
 			.unwrap();
 		assert!(defaulted.review_capabilities.as_slice().is_empty());

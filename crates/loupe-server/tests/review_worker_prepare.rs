@@ -247,7 +247,7 @@ async fn requeue(f: &Fixture, prepared_job: (i64, &loupe_proto::JobCapability)) 
 		capability: prepared_job.1,
 		deadline: SystemTime::now() + Duration::from_secs(60),
 	};
-	let failure = worker(json!({"protocol_version":3,"outcome":"failed","error":null}));
+	let failure = worker(json!({"protocol_version":4,"outcome":"failed","error":null}));
 	let failure =
 		common::marked::worker_request(&failure).validate(PhaseFailureRequestDecoder).unwrap();
 	f.client.phase_failure(&job, &failure).await.unwrap();
@@ -371,16 +371,16 @@ async fn retried_bootstrap_with_a_sealed_manifest_skips_the_upload() {
 async fn activate(f: &Fixture, prepared: &PreparedSurvey) -> i64 {
 	use common::marked::worker_request;
 	let job = prepared.phase_job();
-	let profile = worker(json!({"protocol_version":3,"profile":{"scope":"fixture"}}));
+	let profile = worker(json!({"protocol_version":4,"profile":{"scope":"fixture"}}));
 	let profile = worker_request(&profile).validate_carrying(PublishProfileRequestDecoder).unwrap();
 	f.client.publish_profile(&job, &profile).await.unwrap();
-	let unit = worker(json!({"protocol_version":3,"client_review_unit_key":"boundary",
+	let unit = worker(json!({"protocol_version":4,"client_review_unit_key":"boundary",
 		"title":"Request boundary","objective":"Trace the boundary","priority_band":"normal",
 		"source_refs":[{"path":"z.rs"}],"depends_on_review_unit_ids":[],
 		"closure_criteria":"Account for callers"}));
 	let unit = worker_request(&unit).validate_carrying(ReviewUnitRequestDecoder).unwrap();
 	let unit = f.client.review_unit(&job, &unit).await.unwrap();
-	let terminal = worker(json!({"protocol_version":3,"payload":{"version":1,
+	let terminal = worker(json!({"protocol_version":4,"payload":{"version":1,
 		"terminal_reason":"completed","security_model_notes":"Fixture boundary"}}));
 	let terminal =
 		worker_request(&terminal).validate_carrying(FinalizeSurveyRequestDecoder).unwrap();

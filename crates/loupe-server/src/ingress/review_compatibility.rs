@@ -79,7 +79,7 @@ mod tests {
 	use super::*;
 	#[test]
 	fn strict_original_operator_bytes_have_exact_cap_and_protocol() {
-		let valid = br#"{"protocol_version":3}"#;
+		let valid = br#"{"protocol_version":4}"#;
 		let decode = |raw: &[u8]| {
 			Untrusted::new(raw, crate::test_support::operator()).validate(ResetDecoder)
 		};
@@ -90,10 +90,10 @@ mod tests {
 		boundary.push(b' ');
 		assert!(decode(&boundary).is_err());
 		for raw in [
-			br#"{"protocol_version":3,"protocol_version":3}"#.as_slice(),
-			br#"{"protocol_version":3,"actor":"FORGED"}"#,
-			br#"{"protocol_version":2}"#,
-			b"[3]",
+			br#"{"protocol_version":4,"protocol_version":4}"#.as_slice(),
+			br#"{"protocol_version":4,"actor":"FORGED"}"#,
+			br#"{"protocol_version":3}"#,
+			b"[4]",
 		] {
 			assert!(decode(raw).is_err(), "{}", String::from_utf8_lossy(raw));
 		}

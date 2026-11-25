@@ -97,7 +97,7 @@ async fn call(
 	f: &Fixture, worker: usize, route: &str, token: Option<&str>, body: Value,
 ) -> (StatusCode, Value) {
 	let mut req = Request::post(route)
-		.header(PROTOCOL_VERSION_HEADER, "3")
+		.header(PROTOCOL_VERSION_HEADER, "4")
 		.header("content-type", "application/json");
 	if let Some(token) = token {
 		req = req.header(JOB_CAPABILITY_HEADER, token);
@@ -117,7 +117,7 @@ async fn claim(
 	f: &Fixture, worker: usize, capabilities: &[&str], review: &[&str],
 ) -> Option<LeaseEnvelope> {
 	let (status, body) = call(f, worker, "/v1/jobs/lease", None,
-		json!({"protocol_version":3,"capabilities":capabilities,"review_capabilities":review,"wait_seconds":0})).await;
+		json!({"protocol_version":4,"capabilities":capabilities,"review_capabilities":review,"wait_seconds":0})).await;
 	assert_eq!(status, StatusCode::OK, "claim: {body}");
 	match body["kind"].as_str().unwrap() {
 		"empty" => None,
@@ -163,7 +163,7 @@ async fn post(
 }
 
 async fn pin(f: &Fixture, worker: usize, lease: &LeaseEnvelope) -> Value {
-	post(f, worker, lease, "pin-target", json!({"protocol_version":3,"commit_sha":SHA})).await
+	post(f, worker, lease, "pin-target", json!({"protocol_version":4,"commit_sha":SHA})).await
 }
 
 async fn bootstrap(f: &Fixture) -> LeaseEnvelope {
@@ -187,18 +187,18 @@ async fn bootstrap(f: &Fixture) -> LeaseEnvelope {
 		0,
 		&lease,
 		"inventory-batches",
-		json!({"protocol_version":3,"format_version":1,
+		json!({"protocol_version":4,"format_version":1,
 		"expected_entry_count":1,"expected_digest":digest,"start_position":0,
 		"entries":[{"raw_path_hex":"7a2e7273","git_mode":0o100644,"object_id":SHA}]}),
 	)
 	.await;
-	post(f, 0, &lease, "seal-inventory", json!({"protocol_version":3})).await;
+	post(f, 0, &lease, "seal-inventory", json!({"protocol_version":4})).await;
 	post(
 		f,
 		0,
 		&lease,
 		"publish-profile",
-		json!({"protocol_version":3,"profile":{"scope":"public acceptance"}}),
+		json!({"protocol_version":4,"profile":{"scope":"public acceptance"}}),
 	)
 	.await;
 	lease
@@ -210,7 +210,7 @@ async fn unit(f: &Fixture, lease: &LeaseEnvelope, key: &str) -> i64 {
 		0,
 		lease,
 		"review-units",
-		json!({"protocol_version":3,"client_review_unit_key":key,
+		json!({"protocol_version":4,"client_review_unit_key":key,
 		"title":"Request boundary","objective":"Trace the boundary","priority_band":"normal",
 		"source_refs":[{"path":"z.rs"}],"depends_on_review_unit_ids":[],
 		"closure_criteria":"Account for callers"}),
@@ -221,7 +221,7 @@ async fn unit(f: &Fixture, lease: &LeaseEnvelope, key: &str) -> i64 {
 }
 
 fn result(key: &str, unit: i64, epoch: i64, leads: &[i64]) -> Value {
-	json!({"protocol_version":3,"client_result_key":key,"result":{"format":"loupe.unit_result",
+	json!({"protocol_version":4,"client_result_key":key,"result":{"format":"loupe.unit_result",
 		"version":1,"review_unit_id":unit,"assignment_epoch":epoch,
 		"disposition":if leads.is_empty(){"no_lead_found"}else{"lead_created"},
 		"inspected_refs":[{"path":"z.rs"}],"created_lead_ids":leads,
@@ -249,7 +249,7 @@ async fn lead(
 		0,
 		lease,
 		"leads",
-		json!({"protocol_version":3,"client_lead_key":key,"evidence":evidence}),
+		json!({"protocol_version":4,"client_lead_key":key,"evidence":evidence}),
 	)
 	.await["lead_id"]
 		.as_i64()
@@ -257,7 +257,7 @@ async fn lead(
 }
 
 fn terminal_survey() -> Value {
-	json!({"protocol_version":3,"payload":{"version":1,"terminal_reason":"completed",
+	json!({"protocol_version":4,"payload":{"version":1,"terminal_reason":"completed",
 		"security_model_notes":"Public source boundary"}})
 }
 
@@ -270,7 +270,7 @@ fn evidence() -> Value {
 }
 
 fn promotion() -> Value {
-	json!({"protocol_version":3,"payload":{"version":1,"disposition":"promote","promotion":{
+	json!({"protocol_version":4,"payload":{"version":1,"disposition":"promote","promotion":{
 		"version":1,"severity":"high","title":"Untrusted allocation control",
 		"description":"The remote request controls allocation","identity_family":"allocation",
 		"identity_anchor":"allocator","evidence":evidence()}}})
@@ -329,7 +329,7 @@ async fn public_incremental_pin_initializes_empty_batch_and_holds_future_success
 	open_next(&f);
 	let preparation = phase(&f, 2, "review:survey:v1").await;
 	let input =
-		json!({"protocol_version":3,"commit_sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"});
+		json!({"protocol_version":4,"commit_sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"});
 	let held = post(&f, 2, &preparation, "pin-target", input.clone()).await;
 	assert_eq!(held["outcome"], "deferred");
 	assert_eq!(held["receipt"]["reason"], "unsupported_recipe");
@@ -340,7 +340,7 @@ async fn public_incremental_pin_initializes_empty_batch_and_holds_future_success
 			2,
 			&format!("/v1/jobs/{}/publish-profile", preparation.job_id),
 			Some(preparation.job_capability.expose_secret()),
-			json!({"protocol_version":3,"profile":{}})
+			json!({"protocol_version":4,"profile":{}})
 		)
 		.await
 		.0,
@@ -367,7 +367,7 @@ async fn public_flow_creates_children_only_on_claim_and_retains_canonical_replay
 		0,
 		&survey,
 		"inventory-dispositions",
-		json!({"protocol_version":3,
+		json!({"protocol_version":4,
 		"client_inventory_disposition_key":"map","source_path":"z.rs","expected_revision":0,
 		"disposition":"mapped","mappings":[{"review_unit_id":unit,"assignment_epoch":0}]}),
 	)
@@ -426,7 +426,7 @@ async fn public_flow_creates_children_only_on_claim_and_retains_canonical_replay
 	let mut independent = evidence();
 	independent["l2_argument"]["reachable_path"] =
 		json!("Independent tracing confirms the remote caller reaches allocation");
-	let input = json!({"protocol_version":3,"payload":{"version":1,"verdict":"verified",
+	let input = json!({"protocol_version":4,"payload":{"version":1,"verdict":"verified",
 		"established_rung":"L2","e2e_applicability":"not_applicable","e2e_rationale":"Source-only review",
 		"evidence":independent,"notes":"Independent verifier"}});
 	let verified = post(&f, 2, &verify, "finalize-verification", input.clone()).await;
@@ -546,7 +546,7 @@ async fn public_ranking_promotes_late_urgent_lead_without_spending_protected_bud
 		"global priority, not first arrival, consumes the remaining general slot"
 	);
 	pin(&f, 1, &drilldown).await;
-	post(&f, 1, &drilldown, "finalize-drilldown", json!({"protocol_version":3,"payload":{
+	post(&f, 1, &drilldown, "finalize-drilldown", json!({"protocol_version":4,"payload":{
 		"version":1,"disposition":"reject","counterargument":{"argument":"Dominating check rules out exploit",
 		"source_refs":[{"path":"z.rs"}]}}})).await;
 	assert!(
@@ -570,7 +570,7 @@ async fn profile_version_domain_case(version: rusqlite::types::Value, permitted:
 		0,
 		&survey,
 		"inventory-dispositions",
-		json!({"protocol_version":3,
+		json!({"protocol_version":4,
 		"client_inventory_disposition_key":"accepted-map","source_path":"z.rs","expected_revision":0,
 		"disposition":"mapped","mappings":[{"review_unit_id":accepted,"assignment_epoch":0}]}),
 	)
@@ -602,13 +602,13 @@ async fn profile_version_domain_case(version: rusqlite::types::Value, permitted:
 	for (route, payload) in [
 		(
 			"review-units",
-			json!({"protocol_version":3,"client_review_unit_key":"fresh-after-profile-change",
+			json!({"protocol_version":4,"client_review_unit_key":"fresh-after-profile-change",
 			"title":"Fresh boundary","objective":"Inspect another caller","priority_band":"normal",
 			"source_refs":[{"path":"z.rs"}],"depends_on_review_unit_ids":[],"closure_criteria":"Account for callers"}),
 		),
 		(
 			"inventory-dispositions",
-			json!({"protocol_version":3,
+			json!({"protocol_version":4,
 			"client_inventory_disposition_key":"fresh-disposition","source_path":"z.rs","expected_revision":1,
 			"disposition":"context","reason":"Reviewed context","mappings":[]}),
 		),
@@ -631,13 +631,13 @@ async fn profile_version_domain_case(version: rusqlite::types::Value, permitted:
 		scalar(&f, "SELECT COUNT(*) FROM generation_inventory_units"),
 	);
 	// Broken domain readiness must not take away live execution control.
-	post(&f, 0, &survey, "heartbeat", json!({"protocol_version":3})).await;
+	post(&f, 0, &survey, "heartbeat", json!({"protocol_version":4})).await;
 	let failure = post(
 		&f,
 		0,
 		&survey,
 		"complete",
-		json!({"protocol_version":3,"outcome":"failed","error":"Execution interrupted"}),
+		json!({"protocol_version":4,"outcome":"failed","error":"Execution interrupted"}),
 	)
 	.await;
 	common::marked::server_response(failure.to_string().as_bytes())

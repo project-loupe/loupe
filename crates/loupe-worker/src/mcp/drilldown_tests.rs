@@ -21,7 +21,7 @@ struct Fixture {
 }
 
 fn limits_body(siblings: u32, queries: u32) -> String {
-	json!({"protocol_version":3,"soft_deadline_at":100,"submit_by":100,"hard_deadline_at":200,
+	json!({"protocol_version":4,"soft_deadline_at":100,"submit_by":100,"hard_deadline_at":200,
 		"remaining_seconds":60,"new_units":{"limit":0,"remaining":0},
 		"leads":{"limit":0,"remaining":0},"siblings":{"limit":4,"remaining":siblings},
 		"candidate_queries":{"limit":32,"remaining":queries},"campaign_jobs_limit":10,
@@ -37,13 +37,13 @@ fn receipt_body(disposition: &str, finding: Option<i64>) -> String {
 	if let Some(finding) = finding {
 		summary["promoted_finding_id"] = json!(finding);
 	}
-	json!({"protocol_version":3,"receipt":{"receipt_id":21,"job_id":7,"commit_sha":SHA,
+	json!({"protocol_version":4,"receipt":{"receipt_id":21,"job_id":7,"commit_sha":SHA,
 		"result_digest":DIGEST,"summary":summary}})
 	.to_string()
 }
 
 fn created_body(lead_id: i64) -> String {
-	json!({"protocol_version":3,"lead_id":lead_id,"outcome":"created",
+	json!({"protocol_version":4,"lead_id":lead_id,"outcome":"created",
 		"observation_id":null,"accepted_priority":{"band":"normal","score":50}})
 	.to_string()
 }
@@ -199,13 +199,13 @@ async fn every_tool_reaches_its_route_and_reports_capacity() {
 	fixture.server.reply(
 		"/lead-candidates",
 		200,
-		json!({"protocol_version":3,"candidates":[{"kind":"finding","id":9,
+		json!({"protocol_version":4,"candidates":[{"kind":"finding","id":9,
 			"producer_job_id":3,"commit_sha":SHA,"created_at":10,
 			"identity_family":"memory-safety","identity_anchor":"parse allocation",
 			"identity_instance_key":null}]})
 		.to_string(),
 	);
-	fixture.server.reply("/lead-candidates", 200, r#"{"protocol_version":3,"candidates":[]}"#);
+	fixture.server.reply("/lead-candidates", 200, r#"{"protocol_version":4,"candidates":[]}"#);
 	fixture.server.reply("/sibling-leads", 200, created_body(12));
 	fixture.server.reply("/sibling-leads", 200, created_body(12));
 	fixture.server.reply("/finalize-drilldown", 200, receipt_body("promoted", Some(9)));
@@ -262,7 +262,7 @@ async fn every_tool_reaches_its_route_and_reports_capacity() {
 	assert_eq!(seen[3].body["evidence"]["format"], json!("loupe.lead_evidence"));
 	assert!(seen[3].body["evidence"].get("review_unit_id").is_none());
 	let payload = &seen[5].body["payload"];
-	assert_eq!(seen[5].body["protocol_version"], json!(3));
+	assert_eq!(seen[5].body["protocol_version"], json!(4));
 	assert_eq!(payload["version"], json!(1));
 	assert_eq!(payload["promotion"]["version"], json!(1));
 	assert_eq!(payload["promotion"]["evidence"]["version"], json!(1));
@@ -405,7 +405,7 @@ async fn a_refused_reference_is_told_apart_from_lost_authority() {
 #[tokio::test]
 async fn soft_stop_closes_only_sibling_leads() {
 	let fixture = fixture(Duration::from_secs(900)).await;
-	fixture.server.reply("/lead-candidates", 200, r#"{"protocol_version":3,"candidates":[]}"#);
+	fixture.server.reply("/lead-candidates", 200, r#"{"protocol_version":4,"candidates":[]}"#);
 	fixture.server.reply("/limits", 200, limits_body(4, 29));
 	fixture.server.reply("/finalize-drilldown", 200, receipt_body("deferred", None));
 	let defer = json!({"disposition": "defer", "reason": "Out of time.",

@@ -62,7 +62,7 @@ async fn committed_verification_without_dispatch_is_recovered_only_by_admin_retr
 	let token = "g".repeat(43);
 	let hash = *blake3::hash(token.as_bytes()).as_bytes();
 	let evidence = json!({"version":1,"l2_argument":{"attacker_source":"request","control":"length","sink":"allocator","reachable_path":"producer path","trust_boundary":"network to process"},"material_locations":[{"role":"sink","file":"src.rs"}],"counterevidence":"none known","assumptions_gaps":"source contract","confidence":"high"});
-	let raw = json!({"protocol_version":3,"payload":{"version":1,"disposition":"promote","promotion":{"version":1,"severity":"high","title":"Allocation boundary","description":"Source finding","identity_family":"allocation","identity_anchor":"allocator","evidence":evidence}}}).to_string();
+	let raw = json!({"protocol_version":4,"payload":{"version":1,"disposition":"promote","promotion":{"version":1,"severity":"high","title":"Allocation boundary","description":"Source finding","identity_family":"allocation","identity_anchor":"allocator","evidence":evidence}}}).to_string();
 	let input = crate::test_support::worker_body(raw.as_bytes());
 	let admitted = input.0.as_bytes().validate_carrying(FinalizeDrilldownRequestDecoder).unwrap();
 	let DrilldownTerminalV1::Promote { promotion, .. } = admitted.payload else {
@@ -166,7 +166,7 @@ async fn committed_verification_without_dispatch_is_recovered_only_by_admin_retr
 	let input=marked::verification_terminal(&json!({"version":1,"verdict":"verified","established_rung":"L2","e2e_applicability":"not_applicable","e2e_rationale":"Source-only contract defect","evidence":independent}).to_string());
 	let mut headers = HeaderMap::new();
 	headers.insert(loupe_proto::JOB_CAPABILITY_HEADER, token.parse().unwrap());
-	headers.insert(loupe_proto::PROTOCOL_VERSION_HEADER, "3".parse().unwrap());
+	headers.insert(loupe_proto::PROTOCOL_VERSION_HEADER, "4".parse().unwrap());
 	let mut escaped = None;
 	let overflow = http::transaction(&state.db, &worker, &headers, 2, 1, |tx| {
 		let value = tx
@@ -209,10 +209,10 @@ async fn committed_verification_without_dispatch_is_recovered_only_by_admin_retr
 	})
 	.unwrap();
 	let mut replay = axum::http::Request::post("/v1/jobs/2/finalize-verification")
-		.header(loupe_proto::PROTOCOL_VERSION_HEADER, "3")
+		.header(loupe_proto::PROTOCOL_VERSION_HEADER, "4")
 		.header(loupe_proto::JOB_CAPABILITY_HEADER, token)
 		.header("content-type", "application/json")
-		.body(Body::from(json!({"protocol_version":3,"payload":input}).to_string()))
+		.body(Body::from(json!({"protocol_version":4,"payload":input}).to_string()))
 		.unwrap();
 	replay.extensions_mut().insert(peer);
 	assert_eq!(crate::router(state.clone()).call(replay).await.unwrap().status(), StatusCode::OK);

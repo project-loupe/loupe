@@ -20,7 +20,7 @@ use crate::utils::input::ByteSource;
 use crate::utils::test_logger;
 
 const PROTOCOL: u64 = loupe_proto::PROTOCOL_VERSION as u64;
-const SEED: &[u8] = br#"{"protocol_version":3,"client_inventory_disposition_key":"key-1","source_path":"src/lib.rs","expected_revision":0,"disposition":"mapped","reason":null,"mappings":[{"review_unit_id":1,"assignment_epoch":1}]}"#;
+const SEED: &[u8] = br#"{"protocol_version":4,"client_inventory_disposition_key":"key-1","source_path":"src/lib.rs","expected_revision":0,"disposition":"mapped","reason":null,"mappings":[{"review_unit_id":1,"assignment_epoch":1}]}"#;
 
 fn decode(raw: &[u8]) -> Option<InventoryDispositionRequest<Worker>> {
 	review_request(InventoryDispositionRequestDecoder, raw).ok()
