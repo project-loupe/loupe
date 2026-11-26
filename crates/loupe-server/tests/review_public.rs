@@ -163,7 +163,14 @@ async fn post(
 }
 
 async fn pin(f: &Fixture, worker: usize, lease: &LeaseEnvelope) -> Value {
-	post(f, worker, lease, "pin-target", json!({"protocol_version":4,"commit_sha":SHA})).await
+	post(
+		f,
+		worker,
+		lease,
+		"pin-target",
+		json!({"protocol_version":4,"commit_sha":SHA,"baseline_ancestry":"none"}),
+	)
+	.await
 }
 
 async fn bootstrap(f: &Fixture) -> LeaseEnvelope {
@@ -328,8 +335,7 @@ async fn public_incremental_pin_initializes_empty_batch_and_holds_future_success
 	campaign::tick(&f.state.db, now(), &mut maintenance).unwrap();
 	open_next(&f);
 	let preparation = phase(&f, 2, "review:survey:v1").await;
-	let input =
-		json!({"protocol_version":4,"commit_sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"});
+	let input = json!({"protocol_version":4,"commit_sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","baseline_ancestry":"none"});
 	let held = post(&f, 2, &preparation, "pin-target", input.clone()).await;
 	assert_eq!(held["outcome"], "deferred");
 	assert_eq!(held["receipt"]["reason"], "unsupported_recipe");

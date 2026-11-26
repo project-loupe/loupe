@@ -9,8 +9,8 @@ use loupe_core::review_metadata::ReviewCommit;
 use loupe_core::security_event::Operation;
 use loupe_core::RepoSpec;
 use loupe_proto::review_api::{
-	ManifestProgress, PhaseLimitsResponse, PinTargetRequest, PinTargetResponse, ReviewErrorCode,
-	ReviewProtocol,
+	BaselineAncestry, ManifestProgress, PhaseLimitsResponse, PinTargetRequest, PinTargetResponse,
+	ReviewErrorCode, ReviewProtocol,
 };
 use loupe_proto::review_lease::{
 	AssignedReviewFinding, AssignedReviewLead, BootstrapTarget, FrozenReviewProfile,
@@ -419,7 +419,11 @@ pub(crate) async fn checkout_and_pin(
 	let worktree = cached.pin(worktree);
 	cancelled()?;
 
-	let pin = PinTargetRequest { protocol_version: ReviewProtocol, commit_sha: commit.clone() };
+	let pin = PinTargetRequest {
+		protocol_version: ReviewProtocol,
+		commit_sha: commit.clone(),
+		baseline_ancestry: BaselineAncestry::None,
+	};
 	let response = guarded(security, Operation::PinTarget, runner.client().pin_target(job, &pin))
 		.await?
 		.map_err(|error| match error {
@@ -640,7 +644,7 @@ mod tests {
 		let (_origin, url) = origin();
 		let other = json!({"outcome":"prepared","protocol_version":4,
 			"generation":{"generation_id":3,"commit_sha":"f".repeat(40)},
-			"profile":null,"assignments":null});
+			"profile":null,"assignments":null,"successor":null});
 		let (base, requests) = server(200, other.to_string()).await;
 		let cache = tempfile::tempdir().unwrap();
 		let runner = runner(base, cache.path());
@@ -829,7 +833,7 @@ mod tests {
 		let pin = |profile: serde_json::Value| {
 			json!({"outcome":"prepared","protocol_version":4,
 				"generation":{"generation_id":3,"commit_sha":commit},
-				"profile":profile,"assignments":null})
+				"profile":profile,"assignments":null,"successor":null})
 			.to_string()
 		};
 		let security = JobSecurity::new(Default::default(), vec![]).unwrap();
@@ -939,7 +943,7 @@ mod tests {
 		for (profile, version) in [(serde_json::Value::Null, 1), (pinned, 2)] {
 			let pin = json!({"outcome":"prepared","protocol_version":4,
 				"generation":{"generation_id":3,"commit_sha":commit},
-				"profile":profile,"assignments":null});
+				"profile":profile,"assignments":null,"successor":null});
 			let (base, heads) = routed(pin.to_string(), limits()).await;
 			let cache = tempfile::tempdir().unwrap();
 			let runner = runner(base, cache.path());

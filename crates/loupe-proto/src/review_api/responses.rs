@@ -9,7 +9,8 @@ use serde_json::value::RawValue;
 
 use super::{
 	CandidatesResponse, ManifestProgress, PhaseLimitsResponse, PinTargetResponse,
-	PreparationDeferral, PublishedProfile, ReviewProtocol, UnsupportedRecipe,
+	PreparationDeferral, PublishedProfile, ReviewProtocol, SuccessorMode, SuccessorPreparation,
+	UnsupportedRecipe,
 };
 use crate::review_lease::decode::{self as lease, View};
 use crate::review_lease::{LeaseList, ReviewId};
@@ -114,8 +115,28 @@ impl ValidateCarrying<&[u8], Server> for PinTargetResponseDecoder {
 					profile: Option<&'a RawValue>,
 					#[serde(borrow, deserialize_with = "present")]
 					assignments: Option<&'a RawValue>,
+					#[serde(borrow, deserialize_with = "present")]
+					successor: Option<&'a RawValue>,
+				}
+				#[derive(Deserialize)]
+				#[serde(deny_unknown_fields)]
+				struct Successor<'a> {
+					#[serde(borrow)]
+					predecessor: &'a RawValue,
+					#[serde(borrow)]
+					mode: &'a RawValue,
 				}
 				let wire: Wire<'_> = serde_json::from_slice(u.get())?;
+				let successor = wire
+					.successor
+					.map(|raw| {
+						let successor: Successor<'_> = serde_json::from_str(raw.get())?;
+						Ok::<_, Error>(SuccessorPreparation {
+							predecessor: lease::generation(&u, successor.predecessor)?,
+							mode: closed::<SuccessorMode>(successor.mode)?,
+						})
+					})
+					.transpose()?;
 				PinTargetResponse::Prepared {
 					protocol_version: wire.protocol_version,
 					generation: lease::generation(&u, wire.generation)?,
@@ -124,6 +145,7 @@ impl ValidateCarrying<&[u8], Server> for PinTargetResponseDecoder {
 						.assignments
 						.map(|raw| lease::assignments(&u, raw))
 						.transpose()?,
+					successor,
 				}
 			},
 			Outcome::Deferred => {

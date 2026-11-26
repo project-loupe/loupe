@@ -148,11 +148,25 @@ impl IdentPolicy for RawPathHexPolicy {
 /// path/mode semantics are checked when the host composes a manifest entry.
 pub type RawPathHex<S> = Identifier<RawPathHexPolicy, S>;
 
+/// The worker's ancestry answer for the pinned commit against the lease's
+/// `baseline`: `none` exactly when the lease named no baseline.
+// debug-ok: closed ancestry answer with no content.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BaselineAncestry {
+	None,
+	Descendant,
+	NotDescendant,
+	Unknown,
+}
+loupe_core::closed_string_enum!(BaselineAncestry { None, Descendant, NotDescendant, Unknown });
+
 #[derive(Serialize)]
 #[serde(bound(serialize = ""))]
 pub struct PinTargetRequest<S: Source> {
 	pub protocol_version: ReviewProtocol,
 	pub commit_sha: ReviewCommit<S>,
+	pub baseline_ancestry: BaselineAncestry,
 }
 #[derive(Serialize)]
 #[serde(bound(serialize = ""))]
@@ -224,6 +238,27 @@ pub enum UnsupportedRecipe {
 	UnsupportedRecipe,
 }
 
+/// What the worker does with a successor generation after the pin.
+// debug-ok: closed successor mode with no content.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SuccessorMode {
+	/// Upload and seal the successor's inventory.
+	Upload,
+	/// The inventory is already sealed for a fresh successor: proceed as a
+	/// bootstrap survey with the pinned profile state.
+	ContinueBootstrap,
+}
+loupe_core::closed_string_enum!(SuccessorMode { Upload, ContinueBootstrap });
+
+/// Marks a `Prepared` generation as the successor of `predecessor`.
+#[derive(Serialize)]
+#[serde(bound(serialize = ""))]
+pub struct SuccessorPreparation<S: Source> {
+	pub predecessor: ReviewGeneration<S>,
+	pub mode: SuccessorMode,
+}
+
 #[derive(Serialize)]
 #[serde(bound(serialize = ""))]
 #[serde(tag = "outcome", rename_all = "snake_case")]
@@ -235,13 +270,16 @@ pub enum PinTargetResponse<ContentS: Source, MetaS: Source> {
 		profile: Option<FrozenReviewProfile<ContentS, MetaS>>,
 		/// Only ordinary surveys receive an assignment batch, including empty.
 		assignments: Option<ReviewAssignments<ContentS>>,
+		/// Null unless `generation` is a successor being prepared.
+		successor: Option<SuccessorPreparation<MetaS>>,
 	},
 	Deferred {
 		protocol_version: ReviewProtocol,
 		receipt: PreparationDeferral<MetaS>,
 	},
 }
-record_impls!(PinTargetRequest<S> { protocol_version, commit_sha });
+record_impls!(PinTargetRequest<S> { protocol_version, commit_sha, baseline_ancestry });
+record_impls!(SuccessorPreparation<S> { predecessor, mode });
 record_impls!(ManifestEntry<S> { raw_path_hex, git_mode, object_id });
 record_impls!(InventoryBatchRequest<S> { protocol_version, format_version, expected_entry_count, expected_digest, start_position, entries });
 record_impls!(PublishProfileRequest<S> { protocol_version, profile });
@@ -253,12 +291,13 @@ record_impls!(CandidatesResponse<C, M> { protocol_version, candidates });
 impl<C: Source, M: Source> Clone for PinTargetResponse<C, M> {
 	fn clone(&self) -> Self {
 		match self {
-			Self::Prepared { protocol_version, generation, profile, assignments } => {
+			Self::Prepared { protocol_version, generation, profile, assignments, successor } => {
 				Self::Prepared {
 					protocol_version: *protocol_version,
 					generation: generation.clone(),
 					profile: profile.clone(),
 					assignments: assignments.clone(),
+					successor: successor.clone(),
 				}
 			},
 			Self::Deferred { protocol_version, receipt } => {
@@ -276,14 +315,16 @@ impl<C: Source, M: Source> PartialEq for PinTargetResponse<C, M> {
 					generation: lg,
 					profile: lp,
 					assignments: la,
+					successor: ls,
 				},
 				Self::Prepared {
 					protocol_version: rv,
 					generation: rg,
 					profile: rp,
 					assignments: ra,
+					successor: rs,
 				},
-			) => (lv, lg, lp, la) == (rv, rg, rp, ra),
+			) => (lv, lg, lp, la, ls) == (rv, rg, rp, ra, rs),
 			(
 				Self::Deferred { protocol_version: lv, receipt: lr },
 				Self::Deferred { protocol_version: rv, receipt: rr },
@@ -339,11 +380,13 @@ impl Validate<&[u8], Worker> for PinTargetRequestDecoder {
 			protocol_version: ReviewProtocol,
 			#[serde(borrow)]
 			commit_sha: &'a RawValue,
+			baseline_ancestry: BaselineAncestry,
 		}
 		let wire: Wire<'_> = serde_json::from_slice(u.get())?;
 		let value = PinTargetRequest {
 			protocol_version: wire.protocol_version,
 			commit_sha: identifier(&mark, wire.commit_sha)?,
+			baseline_ancestry: wire.baseline_ancestry,
 		};
 		crate::objects_only(u.get(), value, NOT_OBJECT)
 	}
@@ -496,8 +539,9 @@ mod tests {
 
 	#[test]
 	fn phase_requests_require_exact_version_and_no_ownership_fields() {
-		let valid =
-			json!({"protocol_version":PROTOCOL_VERSION,"commit_sha":"a".repeat(40)}).to_string();
+		let valid = json!({"protocol_version":PROTOCOL_VERSION,"commit_sha":"a".repeat(40),
+			"baseline_ancestry":"none"})
+		.to_string();
 		let request = pin(&valid).unwrap();
 		assert_eq!(
 			serde_json::to_value(&request).unwrap(),
@@ -506,6 +550,7 @@ mod tests {
 		for invalid in [
 			valid.replace(":4", ":3"),
 			valid.replace(",\"protocol_version\":4", ""),
+			valid.replace("\"baseline_ancestry\":\"none\",", ""),
 			valid
 				.replace("\"protocol_version\":4", "\"protocol_version\":4,\"protocol_version\":4"),
 			valid.replace('}', ",\"generation_id\":1}"),
@@ -514,6 +559,30 @@ mod tests {
 			valid.replace('}', ",\"repo_id\":1}"),
 		] {
 			assert!(pin(&invalid).is_err(), "accepted invalid pin request");
+		}
+	}
+
+	#[test]
+	fn pin_reports_ancestry_only_as_a_closed_string() {
+		let raw = |ancestry: serde_json::Value| {
+			json!({"protocol_version":PROTOCOL_VERSION,"commit_sha":"a".repeat(40),
+				"baseline_ancestry":ancestry})
+			.to_string()
+		};
+		for (word, ancestry) in [
+			("none", BaselineAncestry::None),
+			("descendant", BaselineAncestry::Descendant),
+			("not_descendant", BaselineAncestry::NotDescendant),
+			("unknown", BaselineAncestry::Unknown),
+		] {
+			let request = pin(&raw(json!(word))).unwrap();
+			assert_eq!(request.baseline_ancestry, ancestry);
+			assert_eq!(serde_json::to_value(&request).unwrap()["baseline_ancestry"], word);
+		}
+		for invalid in
+			[json!(null), json!("None"), json!("ancestor"), json!({"descendant":null}), json!(1)]
+		{
+			assert!(pin(&raw(invalid.clone())).is_err(), "accepted ancestry {invalid}");
 		}
 	}
 
@@ -651,6 +720,7 @@ mod tests {
 			traits::<PublishedProfile<M>>();
 			traits::<PreparationDeferral<M>>();
 			traits::<PinTargetResponse<C, M>>();
+			traits::<SuccessorPreparation<M>>();
 			traits::<CandidatesResponse<C, M>>();
 		}
 		check::<Agent, Worker>();

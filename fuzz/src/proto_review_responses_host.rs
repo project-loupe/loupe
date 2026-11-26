@@ -47,12 +47,18 @@ fn structured(input: &mut ByteSource<'_>) -> Option<()> {
 					.collect::<Vec<_>>();
 				let digest = hex(input, 32)?;
 				json!({"outcome": "prepared", "protocol_version": PROTOCOL,
-					"generation": {"generation_id": generation, "commit_sha": commit},
-					"profile": if shape & 2 == 0 { Value::Null } else {
-						json!({"profile_version": 1, "profile_digest": digest,
-							"profile": {"purpose": SENTINEL}})
-					},
-					"assignments": if shape & 4 == 0 { Value::Null } else { Value::from(units) }})
+				"generation": {"generation_id": generation, "commit_sha": commit},
+				"profile": if shape & 2 == 0 { Value::Null } else {
+					json!({"profile_version": 1, "profile_digest": digest,
+						"profile": {"purpose": SENTINEL}})
+				},
+				"assignments": if shape & 4 == 0 { Value::Null } else { Value::from(units) },
+				"successor": match shape >> 3 & 3 {
+					0 => Value::Null,
+					mode => json!({"predecessor": {"generation_id": generation,
+						"commit_sha": commit}, "mode": if mode == 1 { "upload" } else {
+						"continue_bootstrap" }}),
+				}})
 			} else {
 				json!({"outcome": "deferred", "protocol_version": PROTOCOL,
 					"receipt": {"receipt_id": generation, "commit_sha": commit,
@@ -114,7 +120,7 @@ pub unsafe extern "C" fn proto_review_responses_host_run(data: *const u8, datale
 mod tests {
 	use super::*;
 
-	pub(super) const PIN: &str = r#"{"outcome":"prepared","protocol_version":4,"generation":{"generation_id":3,"commit_sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"profile":{"profile_version":1,"profile_digest":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","profile":{"purpose":"test"}},"assignments":[{"review_unit_id":5,"assignment_epoch":2,"title":"Review parser","objective":"Check input bounds","source_refs":[{"path":"src/lib.rs","symbol":"parse"}],"depends_on":[4],"closure_criteria":null}]}"#;
+	pub(super) const PIN: &str = r#"{"outcome":"prepared","protocol_version":4,"generation":{"generation_id":3,"commit_sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"profile":{"profile_version":1,"profile_digest":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","profile":{"purpose":"test"}},"assignments":[{"review_unit_id":5,"assignment_epoch":2,"title":"Review parser","objective":"Check input bounds","source_refs":[{"path":"src/lib.rs","symbol":"parse"}],"depends_on":[4],"closure_criteria":null}],"successor":null}"#;
 	pub(super) const PROGRESS: &str = r#"{"protocol_version":4,"expected_entry_count":2,"expected_digest":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","received_entry_count":1,"received_canonical_bytes":80,"sealed":false}"#;
 	pub(super) const PROFILE: &str = r#"{"protocol_version":4,"profile_version":1,"profile_digest":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}"#;
 

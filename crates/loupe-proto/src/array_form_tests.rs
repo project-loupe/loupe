@@ -204,7 +204,7 @@ fn cases() -> Vec<Case> {
 		(
 			"pin",
 			plain!(review_api::PinTargetRequestDecoder),
-			json!({"protocol_version":4,"commit_sha":"0123456789abcdef0123456789abcdef01234567"}),
+			json!({"protocol_version":4,"commit_sha":"0123456789abcdef0123456789abcdef01234567","baseline_ancestry":"none"}),
 			&[],
 		),
 		(

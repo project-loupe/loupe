@@ -31,7 +31,7 @@ use crate::utils::test_logger;
 
 const PROTOCOL: u64 = loupe_proto::PROTOCOL_VERSION as u64;
 const PIN_SEED: &[u8] =
-	br#"{"protocol_version":4,"commit_sha":"0123456789abcdef0123456789abcdef01234567"}"#;
+	br#"{"protocol_version":4,"commit_sha":"0123456789abcdef0123456789abcdef01234567","baseline_ancestry":"none"}"#;
 const BATCH_SEED: &[u8] = br#"{"protocol_version":4,"format_version":1,"expected_entry_count":2,"expected_digest":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc","start_position":0,"entries":[{"raw_path_hex":"61","git_mode":33188,"object_id":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},{"raw_path_hex":"612f62","git_mode":40960,"object_id":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}]}"#;
 const SEAL_SEED: &[u8] = br#"{"protocol_version":4}"#;
 const PROFILE_SEED: &[u8] =

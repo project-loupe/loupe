@@ -39,7 +39,9 @@ fn response_overflow_and_callback_error_roll_back_preparation() {
 				Ok(())
 			})
 			.unwrap();
-		let raw = serde_json::json!({"protocol_version":4,"commit_sha":SHA}).to_string();
+		let raw =
+			serde_json::json!({"protocol_version":4,"commit_sha":SHA,"baseline_ancestry":"none"})
+				.to_string();
 		let body = crate::test_support::worker_body(raw.as_bytes());
 		let request =
 			body.0.as_bytes().validate(loupe_proto::review_api::PinTargetRequestDecoder).unwrap();

@@ -27,6 +27,7 @@ pub fn preparation(snapshot: ReviewPreparation) -> Result<PinTargetResponse<Agen
 			profile: profile.profile,
 		}),
 		assignments,
+		successor: None,
 	})
 }
 

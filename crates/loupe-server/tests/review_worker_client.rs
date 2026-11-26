@@ -161,7 +161,7 @@ async fn phase_client_drives_a_bootstrap_survey_through_the_router() {
 	let limits = client.limits(&job).await.unwrap();
 	assert!(serde_json::to_value(&limits).unwrap().is_object());
 
-	let pin = request(json!({"protocol_version":4,"commit_sha":SHA}));
+	let pin = request(json!({"protocol_version":4,"commit_sha":SHA,"baseline_ancestry":"none"}));
 	let pin = worker(&pin).validate(PinTargetRequestDecoder).unwrap();
 	assert!(matches!(
 		client.pin_target(&job, &pin).await.unwrap(),
@@ -274,7 +274,7 @@ async fn surveyed(f: &Fixture, client: &ServerClient, deadline: SystemTime) {
 	use common::marked::worker_request as worker;
 	let (survey_id, survey_capability) = claim(f).await;
 	let survey = PhaseJob { job_id: survey_id, capability: &survey_capability, deadline };
-	let pin = request(json!({"protocol_version":4,"commit_sha":SHA}));
+	let pin = request(json!({"protocol_version":4,"commit_sha":SHA,"baseline_ancestry":"none"}));
 	let pin = worker(&pin).validate(PinTargetRequestDecoder).unwrap();
 	client.pin_target(&survey, &pin).await.unwrap();
 	let batch = request(json!({"protocol_version":4,"format_version":1,
@@ -305,7 +305,7 @@ async fn phase_client_drives_a_drilldown_through_the_router() {
 
 	let (job_id, capability) = claim_kind(&f, "review:drilldown:v1", "review_drilldown").await;
 	let job = PhaseJob { job_id, capability: &capability, deadline };
-	let pin = request(json!({"protocol_version":4,"commit_sha":SHA}));
+	let pin = request(json!({"protocol_version":4,"commit_sha":SHA,"baseline_ancestry":"none"}));
 	let pin = worker(&pin).validate(PinTargetRequestDecoder).unwrap();
 	client.pin_target(&job, &pin).await.unwrap();
 	let sibling = lead("sibling", "reallocator");
@@ -341,7 +341,7 @@ async fn phase_client_finalizes_a_verification_through_the_router() {
 	let client = serve(&f).await;
 	let deadline = SystemTime::now() + Duration::from_secs(60);
 	surveyed(&f, &client, deadline).await;
-	let pin = request(json!({"protocol_version":4,"commit_sha":SHA}));
+	let pin = request(json!({"protocol_version":4,"commit_sha":SHA,"baseline_ancestry":"none"}));
 	let pin = worker(&pin).validate(PinTargetRequestDecoder).unwrap();
 
 	let (job_id, capability) = claim_kind(&f, "review:drilldown:v1", "review_drilldown").await;

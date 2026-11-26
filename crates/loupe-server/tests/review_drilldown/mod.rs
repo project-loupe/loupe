@@ -68,7 +68,12 @@ async fn ready() -> (Fixture, i64, i64) {
 }
 
 pub(super) async fn ready_fixture(f: Fixture) -> (Fixture, i64, i64) {
-	let pin = post(&f, "pin-target", json!({"protocol_version":4,"commit_sha":SHA})).await;
+	let pin = post(
+		&f,
+		"pin-target",
+		json!({"protocol_version":4,"commit_sha":SHA,"baseline_ancestry":"none"}),
+	)
+	.await;
 	let generation = pin["generation"]["generation_id"].as_i64().unwrap();
 	let entries = vec!["a%FF", "cafe\u{301}.rs", "café.rs", "z.rs"]
 		.into_iter()
@@ -149,7 +154,12 @@ async fn child(f: &Fixture, generation: i64, producer: i64, anchor: &str) -> (Fi
 		job,
 		token,
 	};
-	post(&f, "pin-target", json!({"protocol_version":4,"commit_sha":SHA})).await;
+	post(
+		&f,
+		"pin-target",
+		json!({"protocol_version":4,"commit_sha":SHA,"baseline_ancestry":"none"}),
+	)
+	.await;
 	(f, lead)
 }
 
@@ -722,7 +732,12 @@ async fn receipt_replay_authenticates_finishing_worker_and_capability_before_dig
 			Ok(())
 		})
 		.unwrap();
-	post(&f, "pin-target", json!({"protocol_version":4,"commit_sha":SHA})).await;
+	post(
+		&f,
+		"pin-target",
+		json!({"protocol_version":4,"commit_sha":SHA,"baseline_ancestry":"none"}),
+	)
+	.await;
 	let accepted = post(&f, "finalize-drilldown", reject()).await;
 	let new = f.token.clone();
 	f.token = old;
