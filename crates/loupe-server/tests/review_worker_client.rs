@@ -174,7 +174,9 @@ async fn phase_client_drives_a_bootstrap_survey_through_the_router() {
 	let batch = worker(&batch).validate(InventoryBatchRequestDecoder).unwrap();
 	let progress = client.inventory_batch(&job, &batch).await.unwrap();
 	assert_eq!((progress.received_entry_count, progress.sealed), (1, false));
-	assert!(client.seal_inventory(&job).await.unwrap().sealed);
+	let sealed = client.seal_inventory(&job).await.unwrap();
+	assert!(sealed.progress.sealed);
+	assert!(matches!(sealed.outcome, loupe_proto::review_api::SealOutcome::Sealed {}));
 
 	let profile = request(json!({"protocol_version":4,"profile":{"scope":"worker client"}}));
 	let profile = worker(&profile).validate_carrying(PublishProfileRequestDecoder).unwrap();

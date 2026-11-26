@@ -10,7 +10,7 @@ use loupe_core::security_event::Operation;
 use loupe_core::RepoSpec;
 use loupe_proto::review_api::{
 	BaselineAncestry, ManifestProgress, PhaseLimitsResponse, PinTargetRequest, PinTargetResponse,
-	ReviewErrorCode, ReviewProtocol,
+	ReviewErrorCode, ReviewProtocol, SealOutcome,
 };
 use loupe_proto::review_lease::{
 	AssignedReviewFinding, AssignedReviewLead, BootstrapTarget, FrozenReviewProfile,
@@ -474,9 +474,13 @@ async fn upload(
 			.ok_or(PrepareError::ManifestMismatch)?;
 	}
 	let sealed = guarded(security, Operation::SealInventory, client.seal_inventory(job)).await??;
-	check(&sealed, inventory)?;
-	if !sealed.sealed {
+	check(&sealed.progress, inventory)?;
+	if !sealed.progress.sealed {
 		return Err(PrepareError::ManifestMismatch);
+	}
+	// Successor outcomes need a successor-aware preparation.
+	if !matches!(sealed.outcome, SealOutcome::Sealed {}) {
+		return Err(PrepareError::UnsupportedLease);
 	}
 	Ok(())
 }

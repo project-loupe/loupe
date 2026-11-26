@@ -48,7 +48,7 @@ mod responses;
 pub use responses::{
 	CandidatesResponseDecoder, ManifestProgressDecoder, PhaseLimitsResponseDecoder,
 	PinTargetResponseDecoder, PublishedProfileDecoder, ReviewErrorCode, ReviewErrorResponse,
-	ReviewErrorResponseDecoder,
+	ReviewErrorResponseDecoder, SealInventoryResponseDecoder,
 };
 
 pub use crate::review_response::ReviewResponseDecodeError;
@@ -217,6 +217,37 @@ pub struct ManifestProgress<S: Source> {
 	pub received_canonical_bytes: u64,
 	pub sealed: bool,
 }
+/// The receipt that ends a preparation job whose successor was carried.
+#[derive(Serialize)]
+#[serde(bound(serialize = ""))]
+pub struct SuccessorReceipt<S: Source> {
+	pub receipt_id: ReviewId,
+	pub commit_sha: ReviewCommit<S>,
+}
+
+/// What the worker does after its seal was accepted.
+#[derive(Serialize)]
+#[serde(bound(serialize = ""))]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SealOutcome<S: Source> {
+	/// Continue the job as before.
+	Sealed {},
+	/// A fresh basis was decided: proceed as the bootstrap survey of the
+	/// successor in this job.
+	ContinueBootstrap {},
+	/// The successor was carried; the job is finished.
+	SuccessorPrepared { receipt: SuccessorReceipt<S> },
+}
+
+/// The seal response: the final manifest progress and the seal outcome.
+#[derive(Serialize)]
+#[serde(bound(serialize = ""))]
+pub struct SealInventoryResponse<S: Source> {
+	#[serde(flatten)]
+	pub progress: ManifestProgress<S>,
+	pub outcome: SealOutcome<S>,
+}
+
 #[derive(Serialize)]
 #[serde(bound(serialize = ""))]
 pub struct PublishedProfile<S: Source> {
@@ -284,6 +315,38 @@ record_impls!(ManifestEntry<S> { raw_path_hex, git_mode, object_id });
 record_impls!(InventoryBatchRequest<S> { protocol_version, format_version, expected_entry_count, expected_digest, start_position, entries });
 record_impls!(PublishProfileRequest<S> { protocol_version, profile });
 record_impls!(ManifestProgress<S> { protocol_version, expected_entry_count, expected_digest, received_entry_count, received_canonical_bytes, sealed });
+record_impls!(SuccessorReceipt<S> { receipt_id, commit_sha });
+record_impls!(SealInventoryResponse<S> { progress, outcome });
+impl<S: Source> Clone for SealOutcome<S> {
+	fn clone(&self) -> Self {
+		match self {
+			Self::Sealed {} => Self::Sealed {},
+			Self::ContinueBootstrap {} => Self::ContinueBootstrap {},
+			Self::SuccessorPrepared { receipt } => {
+				Self::SuccessorPrepared { receipt: receipt.clone() }
+			},
+		}
+	}
+}
+impl<S: Source> PartialEq for SealOutcome<S> {
+	fn eq(&self, other: &Self) -> bool {
+		match (self, other) {
+			(Self::Sealed {}, Self::Sealed {})
+			| (Self::ContinueBootstrap {}, Self::ContinueBootstrap {}) => true,
+			(
+				Self::SuccessorPrepared { receipt: left },
+				Self::SuccessorPrepared { receipt: right },
+			) => left == right,
+			_ => false,
+		}
+	}
+}
+impl<S: Source> Eq for SealOutcome<S> {}
+impl<S: Source> std::fmt::Debug for SealOutcome<S> {
+	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+		f.write_str("SealOutcome([redacted])")
+	}
+}
 record_impls!(PublishedProfile<S> { protocol_version, profile_version, profile_digest });
 record_impls!(PreparationDeferral<S> { receipt_id, commit_sha, reason });
 record_impls!(CandidatesResponse<C, M> { protocol_version, candidates });
@@ -721,6 +784,8 @@ mod tests {
 			traits::<PreparationDeferral<M>>();
 			traits::<PinTargetResponse<C, M>>();
 			traits::<SuccessorPreparation<M>>();
+			traits::<SealInventoryResponse<M>>();
+			traits::<SealOutcome<M>>();
 			traits::<CandidatesResponse<C, M>>();
 		}
 		check::<Agent, Worker>();

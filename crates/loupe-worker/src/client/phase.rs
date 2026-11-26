@@ -11,7 +11,8 @@ use loupe_proto::review_api::{
 	ManifestProgressDecoder, PhaseLimitsResponse, PhaseLimitsResponseDecoder, PinTargetRequest,
 	PinTargetResponse, PinTargetResponseDecoder, PublishProfileRequest, PublishedProfile,
 	PublishedProfileDecoder, ReviewErrorCode, ReviewErrorResponseDecoder, ReviewProtocol,
-	ReviewResponseDecodeError, SealInventoryRequest,
+	ReviewResponseDecodeError, SealInventoryRequest, SealInventoryResponse,
+	SealInventoryResponseDecoder,
 };
 use loupe_proto::review_drilldown::{
 	DrilldownTerminalResponse, DrilldownTerminalResponseDecoder, FinalizeDrilldownRequest,
@@ -84,10 +85,10 @@ impl ServerClient {
 
 	pub async fn seal_inventory(
 		&self, job: &PhaseJob<'_>,
-	) -> Result<ManifestProgress<Server>, PhaseError> {
+	) -> Result<SealInventoryResponse<Server>, PhaseError> {
 		let req = SealInventoryRequest { protocol_version: ReviewProtocol };
 		let body = self.post_phase(job, "seal-inventory", &req).await?;
-		Ok(body.as_bytes().validate(ManifestProgressDecoder)?)
+		Ok(body.as_bytes().validate(SealInventoryResponseDecoder)?)
 	}
 
 	pub async fn publish_profile<S: Source>(

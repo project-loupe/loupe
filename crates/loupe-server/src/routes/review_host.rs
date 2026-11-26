@@ -8,7 +8,8 @@ use loupe_core::review_metadata::ReviewCommit;
 use loupe_proto::review_api::{
 	InventoryBatchRequestDecoder, ManifestProgress, PinTargetRequest, PinTargetRequestDecoder,
 	PinTargetResponse, PreparationDeferral, PublishProfileRequestDecoder, PublishedProfile,
-	ReviewProtocol, SealInventoryRequestDecoder, UnsupportedRecipe,
+	ReviewProtocol, SealInventoryRequestDecoder, SealInventoryResponse, SealOutcome,
+	UnsupportedRecipe,
 };
 use loupe_provenance::{Agent, Db, Worker};
 use loupe_storage::host_preparation::{self, PinOutcome, PinReplay};
@@ -130,7 +131,10 @@ pub async fn seal_inventory(
 	http::transaction(&state.db, &worker, &headers, job, SEAL_INVENTORY_RESPONSE_CAP, |tx| {
 		let scope = authority::authorize(tx, Phase::Survey, Access::PreparedHost)?
 			.ok_or_else(ApiError::denied)?;
-		Ok(progress(scope.seal_manifest()?))
+		Ok(SealInventoryResponse {
+			progress: progress(scope.seal_manifest()?),
+			outcome: SealOutcome::Sealed {},
+		})
 	})
 }
 

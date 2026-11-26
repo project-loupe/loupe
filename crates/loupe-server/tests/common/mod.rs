@@ -443,8 +443,9 @@ pub fn admit_phase_response(route: &str, status: axum::http::StatusCode, bytes: 
 	let response = || marked::server_response(bytes);
 	let admitted = match path.rsplit('/').next().unwrap() {
 		"pin-target" => response().validate_carrying(PinTargetResponseDecoder).is_ok(),
-		"inventory-batches" | "seal-inventory" => {
-			response().validate(ManifestProgressDecoder).is_ok()
+		"inventory-batches" => response().validate(ManifestProgressDecoder).is_ok(),
+		"seal-inventory" => {
+			response().validate(loupe_proto::review_api::SealInventoryResponseDecoder).is_ok()
 		},
 		"publish-profile" => response().validate(PublishedProfileDecoder).is_ok(),
 		"review-units" => response().validate(units::ReviewUnitResponseDecoder).is_ok(),

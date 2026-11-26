@@ -249,6 +249,7 @@ async fn bootstrap_manifest_is_complete_resumable_and_immutable() {
 	assert_eq!(last["received_entry_count"], 3);
 	let sealed = post(&f, "seal-inventory", json!({"protocol_version":4})).await;
 	assert_eq!(sealed["sealed"], true);
+	assert_eq!(sealed["outcome"], json!({"kind":"sealed"}));
 	assert_eq!(post(&f, "seal-inventory", json!({"protocol_version":4})).await, sealed);
 	let profile = json!({"protocol_version":4,"profile":{"scope":"crate"}});
 	let published = post(&f, "publish-profile", profile.clone()).await;

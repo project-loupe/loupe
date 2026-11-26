@@ -520,3 +520,50 @@ fn verification_responses_stop_at_the_route_response_cap() {
 	assert!(plain(VerificationTerminalResponseDecoder, &boundary).is_ok());
 	assert!(plain(VerificationTerminalResponseDecoder, &(boundary + " ")).is_err());
 }
+
+#[test]
+fn seal_response_reports_its_outcome() {
+	let decode = |raw: &str| plain(SealInventoryResponseDecoder, raw);
+	let with = |outcome: Value| {
+		json!({"protocol_version":4,"expected_entry_count":2,"expected_digest":DIGEST,
+			"received_entry_count":2,"received_canonical_bytes":80,"sealed":true,
+			"outcome":outcome})
+	};
+	for outcome in [
+		json!({"kind":"sealed"}),
+		json!({"kind":"continue_bootstrap"}),
+		json!({"kind":"successor_prepared","receipt":{"receipt_id":7,"commit_sha":SHA}}),
+	] {
+		check(&decode, with(outcome));
+	}
+	let response = server_response(
+		with(json!({"kind":"successor_prepared","receipt":{"receipt_id":7,"commit_sha":SHA}}))
+			.to_string()
+			.as_bytes(),
+	)
+	.validate(SealInventoryResponseDecoder)
+	.unwrap();
+	let SealOutcome::SuccessorPrepared { receipt } = &response.outcome else {
+		panic!("successor prepared")
+	};
+	let _: &crate::review_lease::ReviewCommit<Server> = &receipt.commit_sha;
+	let mut missing = with(json!({"kind":"sealed"}));
+	missing.as_object_mut().unwrap().remove("outcome");
+	assert!(decode(&missing.to_string()).is_err());
+	for outcome in [
+		json!(null),
+		json!("sealed"),
+		json!({"kind":{"sealed":null}}),
+		json!({"kind":"Sealed"}),
+		json!({"kind":"deferred"}),
+		json!({"kind":"sealed","receipt":{"receipt_id":7,"commit_sha":SHA}}),
+		json!({"kind":"continue_bootstrap","unexpected":0}),
+		json!({"kind":"successor_prepared"}),
+		json!({"kind":"successor_prepared","receipt":{"receipt_id":0,"commit_sha":SHA}}),
+		json!({"kind":"successor_prepared","receipt":{"receipt_id":7,"commit_sha":"zz"}}),
+		json!({"kind":"successor_prepared","receipt":{"receipt_id":7,"commit_sha":SHA,"x":1}}),
+	] {
+		let raw = with(outcome);
+		assert!(decode(&raw.to_string()).is_err(), "{raw}");
+	}
+}
