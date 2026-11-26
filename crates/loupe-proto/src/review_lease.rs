@@ -222,6 +222,19 @@ pub enum BootstrapTarget<ContentS: Source, MetaS: Source> {
 	},
 }
 
+/// The checkout a preparation job resolves: the branch tip, or a generation
+/// the campaign already pinned.
+#[derive(Serialize)]
+#[serde(bound(serialize = ""))]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum PreparationTarget<MetaS: Source> {
+	/// The original ref remains in the enclosing repo/head-branch fields.
+	Unresolved {},
+	Pinned {
+		generation: ReviewGeneration<MetaS>,
+	},
+}
+
 #[derive(Serialize)]
 #[serde(bound(serialize = ""))]
 #[serde(tag = "recipe", rename_all = "snake_case", deny_unknown_fields)]
@@ -230,7 +243,12 @@ pub enum ReviewSurveyContext<ContentS: Source, MetaS: Source> {
 		target: BootstrapTarget<ContentS, MetaS>,
 	},
 	/// Preparation only: an unknown target is not an ordinary empty batch.
-	ResolveTarget {},
+	/// `baseline` is the repository's active generation, if any, against
+	/// which the worker reports ancestry at pin.
+	ResolveTarget {
+		baseline: Option<ReviewGeneration<MetaS>>,
+		target: PreparationTarget<MetaS>,
+	},
 	Ordinary {
 		generation: ReviewGeneration<MetaS>,
 		profile: FrozenReviewProfile<ContentS, MetaS>,
@@ -353,13 +371,38 @@ macro_rules! review_enum_impls {
 		}
 	};
 }
+impl<MetaS: Source> Clone for PreparationTarget<MetaS> {
+	fn clone(&self) -> Self {
+		match self {
+			Self::Unresolved {} => Self::Unresolved {},
+			Self::Pinned { generation } => Self::Pinned { generation: generation.clone() },
+		}
+	}
+}
+impl<MetaS: Source> PartialEq for PreparationTarget<MetaS> {
+	fn eq(&self, other: &Self) -> bool {
+		match (self, other) {
+			(Self::Unresolved {}, Self::Unresolved {}) => true,
+			(Self::Pinned { generation: left }, Self::Pinned { generation: right }) => {
+				left == right
+			},
+			_ => false,
+		}
+	}
+}
+impl<MetaS: Source> Eq for PreparationTarget<MetaS> {}
+impl<MetaS: Source> std::fmt::Debug for PreparationTarget<MetaS> {
+	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+		f.write_str("PreparationTarget([redacted])")
+	}
+}
 review_enum_impls!(BootstrapTarget {
 	Unresolved {},
 	Pinned { generation, published_profile },
 });
 review_enum_impls!(ReviewSurveyContext {
 	Bootstrap { target },
-	ResolveTarget {},
+	ResolveTarget { baseline, target },
 	Ordinary { generation, profile, ordinary_recipe, assignments },
 	Corroboration { generation, assignments },
 });
@@ -577,6 +620,68 @@ mod tests {
 		assert!(decode_value(corroboration.clone()).is_ok());
 		corroboration["context"]["profile"] = profile();
 		assert!(decode_value(corroboration).is_err());
+	}
+
+	fn resolve_target(baseline: Value, target: Value) -> Value {
+		json!({"kind":"review_survey","provenance":provenance(),
+			"context":{"recipe":"resolve_target","baseline":baseline,"target":target}})
+	}
+
+	#[test]
+	fn resolve_target_names_its_baseline_and_target() {
+		let pinned = json!({"kind":"pinned","generation":generation()});
+		for raw in [
+			resolve_target(Value::Null, json!({"kind":"unresolved"})),
+			resolve_target(generation(), json!({"kind":"unresolved"})),
+			resolve_target(generation(), pinned.clone()),
+		] {
+			let payload = decode_value(raw.clone()).unwrap();
+			assert_eq!(serde_json::to_value(&payload).unwrap(), raw);
+		}
+		let LeasePayload::ReviewSurvey(lease) =
+			decode_value(resolve_target(generation(), pinned.clone())).unwrap()
+		else {
+			panic!("survey");
+		};
+		let ReviewSurveyContext::ResolveTarget {
+			baseline: Some(baseline),
+			target: PreparationTarget::Pinned { generation: pinned_generation },
+		} = lease.context
+		else {
+			panic!("pinned resolve target");
+		};
+		let _: &ReviewCommit<Server> = &baseline.commit_sha;
+		assert_eq!(i64::from(pinned_generation.generation_id), 3);
+
+		let mut missing = resolve_target(Value::Null, json!({"kind":"unresolved"}));
+		missing["context"].as_object_mut().unwrap().remove("baseline");
+		assert!(decode_value(missing).is_err(), "baseline is spelled, even when null");
+		let mut missing = resolve_target(Value::Null, json!({"kind":"unresolved"}));
+		missing["context"].as_object_mut().unwrap().remove("target");
+		assert!(decode_value(missing).is_err());
+		for (baseline, target) in [
+			(Value::Null, json!({"kind":"pinned"})),
+			(Value::Null, json!({"kind":"unresolved","generation":generation()})),
+			(Value::Null, json!({"kind":{"unresolved":null}})),
+			(Value::Null, json!({"kind":"resolved"})),
+			(Value::Null, json!("unresolved")),
+			(json!({"generation_id":0,"commit_sha":"a".repeat(40)}), json!({"kind":"unresolved"})),
+			(json!({"generation_id":3,"commit_sha":"main"}), json!({"kind":"unresolved"})),
+		] {
+			let raw = resolve_target(baseline, target);
+			assert!(decode_value(raw.clone()).is_err(), "{raw}");
+		}
+		for pointer in
+			["/context", "/context/baseline", "/context/target", "/context/target/generation"]
+		{
+			let mut raw = resolve_target(generation(), pinned.clone());
+			raw.pointer_mut(pointer)
+				.unwrap()
+				.as_object_mut()
+				.unwrap()
+				.insert("unexpected".into(), json!(true));
+			assert!(decode_value(raw).is_err(), "unknown field accepted at {pointer}");
+		}
 	}
 
 	#[test]

@@ -151,7 +151,7 @@ pub async fn prepare(
 	let ReviewSurveyLease { provenance, context } = *lease;
 	let recipe = match &context {
 		ReviewSurveyContext::Bootstrap { .. } => SurveyRecipe::Bootstrap,
-		ReviewSurveyContext::ResolveTarget {} => SurveyRecipe::ResolveTarget,
+		ReviewSurveyContext::ResolveTarget { .. } => SurveyRecipe::ResolveTarget,
 		ReviewSurveyContext::Ordinary { ordinary_recipe, .. } => {
 			SurveyRecipe::Ordinary(*ordinary_recipe)
 		},

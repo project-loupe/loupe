@@ -135,9 +135,11 @@ pub(crate) mod tests {
 	pub(crate) const VERIFY: &str = r#"{"kind":"review_verify","provenance":{"workflow_contract_version":1,"campaign_id":2,"attempt":1,"limits":{"soft_deadline_at":100,"submit_by":100,"hard_deadline_at":200,"token_budget":null,"new_unit_limit":32,"lead_limit":16,"sibling_limit":4}},"generation":{"generation_id":3,"commit_sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"profile":{"profile_version":1,"profile_digest":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","profile":{"purpose":"test"}},"finding":{"finding_id":4,"reviewed_commit_sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","severity":"high","title":"Unbounded allocation","description":"Requests allocate without a limit","identity_family":"memory-safety","identity_anchor":"request allocation","identity_instance_key":null,"evidence":{"version":1,"l2_argument":{"attacker_source":"Remote request","control":"Request length","sink":"Allocation","reachable_path":"Handler calls the allocator","trust_boundary":"Request to memory"},"material_locations":[{"role":"sink","file":"src/lib.rs","line_start":3,"line_end":4}],"counterevidence":"Authentication precedes allocation","assumptions_gaps":"Authenticated attacker","confidence":"medium"}}}"#;
 	pub(crate) const BOOTSTRAP: &str = r#"{"kind":"review_survey","provenance":{"workflow_contract_version":1,"campaign_id":2,"attempt":1,"limits":{"soft_deadline_at":1,"submit_by":1,"hard_deadline_at":2,"token_budget":null,"new_unit_limit":32,"lead_limit":16,"sibling_limit":4}},"context":{"recipe":"bootstrap","target":{"kind":"pinned","generation":{"generation_id":3,"commit_sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"published_profile":{"profile_version":2,"profile_digest":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","profile":{"purpose":"test"}}}}}"#;
 
+	pub(crate) const RESOLVE_TARGET: &str = r#"{"kind":"review_survey","provenance":{"workflow_contract_version":1,"campaign_id":2,"attempt":1,"limits":{"soft_deadline_at":1,"submit_by":1,"hard_deadline_at":2,"token_budget":null,"new_unit_limit":32,"lead_limit":16,"sibling_limit":4}},"context":{"recipe":"resolve_target","baseline":{"generation_id":3,"commit_sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"target":{"kind":"pinned","generation":{"generation_id":4,"commit_sha":"cccccccccccccccccccccccccccccccccccccccc"}}}}"#;
+
 	#[test]
 	fn every_phase_seed_is_admitted_and_passes() {
-		for payload in [SURVEY, DRILLDOWN, VERIFY, BOOTSTRAP] {
+		for payload in [SURVEY, DRILLDOWN, VERIFY, BOOTSTRAP, RESOLVE_TARGET] {
 			assert!(decode(&in_envelope(payload.as_bytes())).is_some(), "{payload}");
 			do_test(&[&[1][..], payload.as_bytes()].concat());
 		}
@@ -150,6 +152,8 @@ pub(crate) mod tests {
 			SURVEY.replace("\"attempt\":1", "\"attempt\":0"),
 			SURVEY.replace("\"depends_on\":[4]", "\"depends_on\":[4],\"x\":1"),
 			DRILLDOWN.replace("\"workflow_contract_version\":1", "\"workflow_contract_version\":2"),
+			RESOLVE_TARGET.replace("\"baseline\":{", "\"x\":null,\"baseline\":{"),
+			RESOLVE_TARGET.replace("\"kind\":\"pinned\"", "\"kind\":{\"pinned\":null}"),
 		] {
 			assert!(decode(&in_envelope(payload.as_bytes())).is_none());
 			do_test(&[&[1][..], payload.as_bytes()].concat());

@@ -251,6 +251,46 @@ fn bootstrap(u: &View<'_, '_>, raw: &RawValue) -> Result<BootstrapTarget<Agent, 
 		},
 	}
 }
+fn preparation_target(
+	u: &View<'_, '_>, raw: &RawValue,
+) -> Result<PreparationTarget<Server>, Error> {
+	#[derive(Clone, Copy, Serialize)]
+	#[serde(rename_all = "snake_case")]
+	enum Kind {
+		Unresolved,
+		Pinned,
+	}
+	loupe_core::closed_string_enum!(Kind { Unresolved, Pinned });
+	#[derive(Deserialize)]
+	struct Tag {
+		kind: Kind,
+	}
+	let tag: Tag = serde_json::from_str(raw.get())?;
+	match tag.kind {
+		Kind::Unresolved => {
+			#[derive(Deserialize)]
+			#[serde(deny_unknown_fields)]
+			struct Wire {
+				#[serde(rename = "kind")]
+				_kind: Kind,
+			}
+			let _: Wire = serde_json::from_str(raw.get())?;
+			Ok(PreparationTarget::Unresolved {})
+		},
+		Kind::Pinned => {
+			#[derive(Deserialize)]
+			#[serde(deny_unknown_fields)]
+			struct Wire<'a> {
+				#[serde(rename = "kind")]
+				_kind: Kind,
+				#[serde(borrow)]
+				generation: &'a RawValue,
+			}
+			let wire: Wire<'_> = serde_json::from_str(raw.get())?;
+			Ok(PreparationTarget::Pinned { generation: generation(u, wire.generation)? })
+		},
+	}
+}
 fn context(u: &View<'_, '_>, raw: &RawValue) -> Result<ReviewSurveyContext<Agent, Server>, Error> {
 	#[derive(Deserialize)]
 	#[serde(rename_all = "snake_case")]
@@ -281,12 +321,19 @@ fn context(u: &View<'_, '_>, raw: &RawValue) -> Result<ReviewSurveyContext<Agent
 		Recipe::ResolveTarget => {
 			#[derive(Deserialize)]
 			#[serde(deny_unknown_fields)]
-			struct Wire {
+			struct Wire<'a> {
 				#[serde(rename = "recipe")]
 				_recipe: Recipe,
+				#[serde(borrow, deserialize_with = "crate::review_response::present")]
+				baseline: Option<&'a RawValue>,
+				#[serde(borrow)]
+				target: &'a RawValue,
 			}
-			let _: Wire = serde_json::from_str(raw.get())?;
-			Ok(ReviewSurveyContext::ResolveTarget {})
+			let wire: Wire<'_> = serde_json::from_str(raw.get())?;
+			Ok(ReviewSurveyContext::ResolveTarget {
+				baseline: wire.baseline.map(|raw| generation(u, raw)).transpose()?,
+				target: preparation_target(u, wire.target)?,
+			})
 		},
 		Recipe::Ordinary => {
 			#[derive(Deserialize)]

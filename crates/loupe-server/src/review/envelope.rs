@@ -118,7 +118,10 @@ pub fn delivery(
 							},
 						}
 					},
-					(RecipeDecision::Incremental, None) => ReviewSurveyContext::ResolveTarget {},
+					(RecipeDecision::Incremental, None) => ReviewSurveyContext::ResolveTarget {
+						baseline: None,
+						target: PreparationTarget::Unresolved {},
+					},
 					(
 						recipe @ (RecipeDecision::Coverage | RecipeDecision::Incremental),
 						Some(generation),
