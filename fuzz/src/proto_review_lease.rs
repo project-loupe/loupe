@@ -137,9 +137,11 @@ pub(crate) mod tests {
 
 	pub(crate) const RESOLVE_TARGET: &str = r#"{"kind":"review_survey","provenance":{"workflow_contract_version":1,"campaign_id":2,"attempt":1,"limits":{"soft_deadline_at":1,"submit_by":1,"hard_deadline_at":2,"token_budget":null,"new_unit_limit":32,"lead_limit":16,"sibling_limit":4}},"context":{"recipe":"resolve_target","baseline":{"generation_id":3,"commit_sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"target":{"kind":"pinned","generation":{"generation_id":4,"commit_sha":"cccccccccccccccccccccccccccccccccccccccc"}}}}"#;
 
+	pub(crate) const IMPACT: &str = r#"{"kind":"review_survey","provenance":{"workflow_contract_version":1,"campaign_id":2,"attempt":1,"limits":{"soft_deadline_at":1,"submit_by":1,"hard_deadline_at":2,"token_budget":null,"new_unit_limit":32,"lead_limit":16,"sibling_limit":4}},"context":{"recipe":"impact","generation":{"generation_id":4,"commit_sha":"cccccccccccccccccccccccccccccccccccccccc"},"predecessor":{"generation_id":3,"commit_sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"profile":{"profile_version":1,"profile_digest":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","profile":{"purpose":"test"}},"assignments":[{"review_unit_id":5,"assignment_epoch":3,"title":"Review parser","objective":"Check input bounds","source_refs":[{"path":"src/new.rs","symbol":null}],"removed_refs":[{"path":"src/gone.rs","symbol":"parse"}],"moved_refs":[{"old":{"path":"src/old.rs","symbol":null},"new":{"path":"src/new.rs","symbol":null}}],"dependants":[9],"prior_conclusion":{"result_id":11,"disposition":"no_lead_found"}}],"changed_paths":{"entries":[{"kind":"moved","old_path":"src/old.rs","new_path":"src/new.rs"},{"kind":"deleted","old_path":"src/gone.rs","new_path":null}],"truncated":false}}}"#;
+
 	#[test]
 	fn every_phase_seed_is_admitted_and_passes() {
-		for payload in [SURVEY, DRILLDOWN, VERIFY, BOOTSTRAP, RESOLVE_TARGET] {
+		for payload in [SURVEY, DRILLDOWN, VERIFY, BOOTSTRAP, RESOLVE_TARGET, IMPACT] {
 			assert!(decode(&in_envelope(payload.as_bytes())).is_some(), "{payload}");
 			do_test(&[&[1][..], payload.as_bytes()].concat());
 		}
@@ -153,7 +155,9 @@ pub(crate) mod tests {
 			SURVEY.replace("\"depends_on\":[4]", "\"depends_on\":[4],\"x\":1"),
 			DRILLDOWN.replace("\"workflow_contract_version\":1", "\"workflow_contract_version\":2"),
 			RESOLVE_TARGET.replace("\"baseline\":{", "\"x\":null,\"baseline\":{"),
+			IMPACT.replace("\"kind\":\"deleted\"", "\"kind\":\"added\""),
 			RESOLVE_TARGET.replace("\"kind\":\"pinned\"", "\"kind\":{\"pinned\":null}"),
+			IMPACT.replace("\"recipe\":\"impact\"", "\"recipe\":{\"impact\":null}"),
 		] {
 			assert!(decode(&in_envelope(payload.as_bytes())).is_none());
 			do_test(&[&[1][..], payload.as_bytes()].concat());

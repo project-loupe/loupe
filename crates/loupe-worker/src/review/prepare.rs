@@ -155,7 +155,9 @@ pub async fn prepare(
 		ReviewSurveyContext::Ordinary { ordinary_recipe, .. } => {
 			SurveyRecipe::Ordinary(*ordinary_recipe)
 		},
-		ReviewSurveyContext::Corroboration { .. } => return Err(PrepareError::UnsupportedLease),
+		ReviewSurveyContext::Impact { .. } | ReviewSurveyContext::Corroboration { .. } => {
+			return Err(PrepareError::UnsupportedLease)
+		},
 	};
 	let limits = provenance.limits;
 	let job =

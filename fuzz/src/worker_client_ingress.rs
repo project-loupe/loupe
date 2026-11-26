@@ -88,6 +88,8 @@ pub(crate) fn closed_phase_error(error: &str) -> bool {
 			"invalid review payload JSON",
 			"invalid review lease: duplicate review unit assignment",
 			"invalid review lease: review collection outside its bounds",
+			"invalid review lease: changed path does not match its kind",
+			"invalid review lease: prior conclusion",
 			"payload: missing required field",
 			"material_locations: line numbers must be positive",
 			"material_locations: expected 1 to 16 entries",

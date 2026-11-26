@@ -88,6 +88,12 @@ impl AgentValue for SourceRef<Agent> {
 		})
 	}
 }
+impl AgentValue for RepoPath<Agent> {
+	fn admit(mark: &Mark<'_, Agent>, raw: &str) -> Result<Self, Error> {
+		let path = decode_json_string_bounded(raw, "path", 512, 512)?;
+		Ok(RepoPath::new(mark, &path)?)
+	}
+}
 impl AgentValue for GeneratedProfile<Agent> {
 	fn admit(mark: &Mark<'_, Agent>, raw: &str) -> Result<Self, Error> {
 		Ok(Self::new(mark, raw)?)
@@ -205,6 +211,106 @@ pub(crate) fn assignments(
 		.map_err(Error::Invalid)
 }
 
+fn moved_ref(u: &View<'_, '_>, raw: &RawValue) -> Result<MovedSourceRef<Agent>, Error> {
+	#[derive(Deserialize)]
+	#[serde(deny_unknown_fields)]
+	struct Wire<'a> {
+		#[serde(borrow)]
+		old: &'a RawValue,
+		#[serde(borrow)]
+		new: &'a RawValue,
+	}
+	let wire: Wire<'_> = serde_json::from_str(raw.get())?;
+	Ok(MovedSourceRef { old: content(u, wire.old)?, new: content(u, wire.new)? })
+}
+fn impact_unit(u: &View<'_, '_>, raw: &RawValue) -> Result<ImpactReviewUnit<Agent>, Error> {
+	#[derive(Deserialize)]
+	#[serde(deny_unknown_fields)]
+	struct Wire<'a> {
+		review_unit_id: ReviewId,
+		assignment_epoch: NonZeroU64,
+		#[serde(borrow)]
+		title: &'a RawValue,
+		#[serde(borrow)]
+		objective: &'a RawValue,
+		#[serde(borrow)]
+		source_refs: &'a RawValue,
+		#[serde(borrow)]
+		removed_refs: &'a RawValue,
+		#[serde(borrow)]
+		moved_refs: LeaseList<&'a RawValue, 32>,
+		dependants: LeaseList<ReviewId, 32>,
+		#[serde(borrow, deserialize_with = "crate::review_response::present")]
+		prior_conclusion: Option<&'a RawValue>,
+	}
+	let wire: Wire<'_> = serde_json::from_str(raw.get())?;
+	let prior_conclusion = wire
+		.prior_conclusion
+		.map(|raw| crate::review_response::exact_response::<PriorConclusion>(raw.get().as_bytes()))
+		.transpose()
+		.map_err(|_| Error::Invalid("prior conclusion"))?;
+	Ok(ImpactReviewUnit {
+		review_unit_id: wire.review_unit_id,
+		assignment_epoch: wire.assignment_epoch,
+		title: content(u, wire.title)?,
+		objective: content(u, wire.objective)?,
+		source_refs: content_list(u, wire.source_refs)?,
+		removed_refs: content_list(u, wire.removed_refs)?,
+		moved_refs: LeaseList::new(
+			wire.moved_refs
+				.as_slice()
+				.iter()
+				.map(|raw| moved_ref(u, raw))
+				.collect::<Result<_, _>>()?,
+		)
+		.map_err(Error::Invalid)?,
+		dependants: wire.dependants,
+		prior_conclusion,
+	})
+}
+fn impact_assignments(u: &View<'_, '_>, raw: &RawValue) -> Result<ImpactAssignments<Agent>, Error> {
+	let tokens: LeaseList<&RawValue, 32> = serde_json::from_str(raw.get())?;
+	let units =
+		tokens.as_slice().iter().map(|raw| impact_unit(u, raw)).collect::<Result<_, _>>()?;
+	ImpactAssignments::try_from(LeaseList::new(units).map_err(Error::Invalid)?)
+		.map_err(Error::Invalid)
+}
+pub(crate) fn changed_path(u: &View<'_, '_>, raw: &RawValue) -> Result<ChangedPath<Agent>, Error> {
+	#[derive(Deserialize)]
+	#[serde(deny_unknown_fields)]
+	struct Wire<'a> {
+		kind: PathChangeKind,
+		#[serde(borrow, deserialize_with = "crate::review_response::present")]
+		old_path: Option<&'a RawValue>,
+		#[serde(borrow, deserialize_with = "crate::review_response::present")]
+		new_path: Option<&'a RawValue>,
+	}
+	let wire: Wire<'_> = serde_json::from_str(raw.get())?;
+	let path = ChangedPath {
+		kind: wire.kind,
+		old_path: wire.old_path.map(|raw| content(u, raw)).transpose()?,
+		new_path: wire.new_path.map(|raw| content(u, raw)).transpose()?,
+	};
+	path.validate().map_err(Error::Invalid)?;
+	Ok(path)
+}
+fn changed_paths(u: &View<'_, '_>, raw: &RawValue) -> Result<ChangedPaths<Agent>, Error> {
+	#[derive(Deserialize)]
+	#[serde(deny_unknown_fields)]
+	struct Wire<'a> {
+		#[serde(borrow)]
+		entries: LeaseList<&'a RawValue, 256>,
+		truncated: bool,
+	}
+	let wire: Wire<'_> = serde_json::from_str(raw.get())?;
+	let entries =
+		wire.entries.as_slice().iter().map(|raw| changed_path(u, raw)).collect::<Result<_, _>>()?;
+	Ok(ChangedPaths {
+		entries: LeaseList::new(entries).map_err(Error::Invalid)?,
+		truncated: wire.truncated,
+	})
+}
+
 fn bootstrap(u: &View<'_, '_>, raw: &RawValue) -> Result<BootstrapTarget<Agent, Server>, Error> {
 	#[derive(Deserialize)]
 	#[serde(rename_all = "snake_case")]
@@ -292,14 +398,22 @@ fn preparation_target(
 	}
 }
 fn context(u: &View<'_, '_>, raw: &RawValue) -> Result<ReviewSurveyContext<Agent, Server>, Error> {
-	#[derive(Deserialize)]
+	#[derive(Serialize)]
 	#[serde(rename_all = "snake_case")]
 	enum Recipe {
 		Bootstrap,
 		ResolveTarget,
 		Ordinary,
+		Impact,
 		Corroboration,
 	}
+	loupe_core::closed_string_enum!(Recipe {
+		Bootstrap,
+		ResolveTarget,
+		Ordinary,
+		Impact,
+		Corroboration
+	});
 	#[derive(Deserialize)]
 	struct Tag {
 		recipe: Recipe,
@@ -355,6 +469,32 @@ fn context(u: &View<'_, '_>, raw: &RawValue) -> Result<ReviewSurveyContext<Agent
 				profile: profile(u, wire.profile)?,
 				ordinary_recipe: wire.ordinary_recipe,
 				assignments: assignments(u, wire.assignments)?,
+			})
+		},
+		Recipe::Impact => {
+			#[derive(Deserialize)]
+			#[serde(deny_unknown_fields)]
+			struct Wire<'a> {
+				#[serde(rename = "recipe")]
+				_recipe: Recipe,
+				#[serde(borrow)]
+				generation: &'a RawValue,
+				#[serde(borrow)]
+				predecessor: &'a RawValue,
+				#[serde(borrow)]
+				profile: &'a RawValue,
+				#[serde(borrow)]
+				assignments: &'a RawValue,
+				#[serde(borrow)]
+				changed_paths: &'a RawValue,
+			}
+			let wire: Wire<'_> = serde_json::from_str(raw.get())?;
+			Ok(ReviewSurveyContext::Impact {
+				generation: generation(u, wire.generation)?,
+				predecessor: generation(u, wire.predecessor)?,
+				profile: profile(u, wire.profile)?,
+				assignments: impact_assignments(u, wire.assignments)?,
+				changed_paths: changed_paths(u, wire.changed_paths)?,
 			})
 		},
 		Recipe::Corroboration => {
