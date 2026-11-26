@@ -131,7 +131,7 @@ pub(crate) fn metadata<P: IdentPolicy>(
 	let value = decode_json_string_bounded(raw.get(), P::FIELD, P::MAX_LEN, P::MAX_LEN)?;
 	Ok(Identifier::new(&u.mark(), &value)?)
 }
-fn content_list<T: AgentValue, const MAX: usize, const MIN: usize>(
+pub(crate) fn content_list<T: AgentValue, const MAX: usize, const MIN: usize>(
 	u: &View<'_, '_>, raw: &RawValue,
 ) -> Result<LeaseList<T, MAX, MIN>, Error> {
 	// Bound the borrowed token list before admitting any owned content.

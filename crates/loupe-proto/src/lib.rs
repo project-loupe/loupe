@@ -35,6 +35,7 @@ pub mod review_api;
 pub mod review_compatibility;
 pub mod review_drilldown;
 pub mod review_evidence;
+pub mod review_impact;
 pub mod review_inventory;
 pub mod review_lease;
 pub mod review_lifecycle;

@@ -34,6 +34,7 @@ GEN_TEST proto_review_api
 GEN_TEST proto_review_compatibility
 GEN_TEST proto_review_drilldown
 GEN_TEST proto_review_evidence
+GEN_TEST proto_review_impact
 GEN_TEST proto_review_inventory
 GEN_TEST proto_review_lease
 GEN_TEST proto_review_lifecycle

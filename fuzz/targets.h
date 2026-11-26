@@ -21,6 +21,7 @@ void proto_review_api_run(const unsigned char* data, size_t data_len);
 void proto_review_compatibility_run(const unsigned char* data, size_t data_len);
 void proto_review_drilldown_run(const unsigned char* data, size_t data_len);
 void proto_review_evidence_run(const unsigned char* data, size_t data_len);
+void proto_review_impact_run(const unsigned char* data, size_t data_len);
 void proto_review_inventory_run(const unsigned char* data, size_t data_len);
 void proto_review_lease_run(const unsigned char* data, size_t data_len);
 void proto_review_lifecycle_run(const unsigned char* data, size_t data_len);
