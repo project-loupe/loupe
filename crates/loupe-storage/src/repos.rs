@@ -125,6 +125,9 @@ pub struct RepoRow {
 	pub last_scanned_at: Option<i64>,
 	pub created_at: i64,
 	pub disabled_at: Option<i64>,
+	/// `None` inherits the server default.
+	pub fresh_review_interval_seconds: Option<i64>,
+	pub last_fresh_review_at: Option<i64>,
 }
 
 impl RepoRow {
@@ -347,7 +350,8 @@ pub(crate) fn list_due_for_scan(conn: &Connection, now: i64) -> rusqlite::Result
 const REPO_COLUMNS: &str = r#"
        id, clone_url, host, owner, repo, default_branch, scan_interval_seconds,
        scanner_config, reporting, verification_enabled, require_approval,
-       last_scanned_sha, last_scanned_at, created_at, disabled_at
+       last_scanned_sha, last_scanned_at, created_at, disabled_at,
+       fresh_review_interval_seconds, last_fresh_review_at
 "#;
 
 fn row_to_repo(row: &rusqlite::Row) -> rusqlite::Result<RepoRow> {
@@ -382,6 +386,8 @@ fn row_to_repo(row: &rusqlite::Row) -> rusqlite::Result<RepoRow> {
 		last_scanned_at: row.get(12)?,
 		created_at: row.get(13)?,
 		disabled_at: row.get(14)?,
+		fresh_review_interval_seconds: row.get(15)?,
+		last_fresh_review_at: row.get(16)?,
 	})
 }
 

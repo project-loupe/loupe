@@ -106,3 +106,35 @@ fn reset_callback_error_rolls_back_and_success_retains_exact_tombstone() {
 	})
 	.unwrap();
 }
+
+#[test]
+fn reset_discards_path_changes_and_leaves_a_neutral_tombstone() {
+	let db = fixture();
+	db.with_conn(|conn| {
+		conn.execute_batch(
+			"UPDATE review_generations SET carry_basis='carried',predecessor_ancestry='descendant',
+			     profile_created_at=7 WHERE generation_id=11;
+			 INSERT INTO generation_path_changes(generation_id,position,kind,old_path,new_path)
+			 VALUES(11,0,'moved',x'61',x'62'),(12,0,'added',NULL,x'63');",
+		)?;
+		Ok(())
+	})
+	.unwrap();
+	let operator = crate::test_support::operator_ingress();
+	reset(&db, &operator, 1, 11, || 501, Ok::<_, Error>).unwrap();
+	db.with_conn(|conn| {
+		let remaining: Vec<i64> = conn
+			.prepare("SELECT generation_id FROM generation_path_changes")?
+			.query_map([], |r| r.get(0))?
+			.collect::<rusqlite::Result<_>>()?;
+		assert_eq!(remaining, vec![12]);
+		let tombstone: (Option<String>, Option<String>, Option<i64>) = conn.query_row(
+			"SELECT carry_basis,predecessor_ancestry,profile_created_at FROM review_generations WHERE generation_id=11",
+			[],
+			|r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+		)?;
+		assert_eq!(tombstone, (None, None, None));
+		Ok(())
+	})
+	.unwrap();
+}

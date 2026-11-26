@@ -45,7 +45,7 @@ fn v7_precommit_failures_reopen_as_complete_v6_and_retry() {
 		before.assert_unchanged(&conn);
 		apply_migrations(&mut conn, &MIGRATIONS[..6]).unwrap();
 		apply_pending(&mut conn).unwrap();
-		assert_eq!(markers(&conn), (7, 7));
+		assert_eq!(markers(&conn), (LATEST_SCHEMA_VERSION, LATEST_SCHEMA_VERSION));
 		before.assert_unchanged(&conn);
 	}
 }
@@ -126,7 +126,7 @@ fn v7_refuses_leases_before_ddl_and_holds_the_write_lock() {
 	})
 	.unwrap();
 	assert!(checked);
-	assert_eq!(markers(&conn), (7, 7));
+	assert_eq!(markers(&conn), (LATEST_SCHEMA_VERSION, LATEST_SCHEMA_VERSION));
 }
 
 #[test]
@@ -153,7 +153,7 @@ fn v7_restores_prior_foreign_keys_after_errors_panics_and_success() {
 				}
 				assert!(conn.is_autocommit());
 				assert_eq!(fk_enabled(&conn), prior);
-				let expected = if fail_at.is_some() { 6 } else { 7 };
+				let expected = if fail_at.is_some() { 6 } else { LATEST_SCHEMA_VERSION };
 				assert_eq!(markers(&conn), (expected, expected));
 			}
 		}
@@ -183,7 +183,7 @@ fn v7_restoration_failure_rolls_back_before_commit() {
 	before.assert_unchanged(&conn);
 	assert!(fk_enabled(&conn));
 	apply_pending(&mut conn).unwrap();
-	assert_eq!(markers(&conn), (7, 7));
+	assert_eq!(markers(&conn), (LATEST_SCHEMA_VERSION, LATEST_SCHEMA_VERSION));
 }
 
 #[test]

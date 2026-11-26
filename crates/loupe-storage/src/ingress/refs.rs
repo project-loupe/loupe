@@ -13,7 +13,7 @@ use serde::de::{self, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 use serde_json::value::RawValue;
 
-use super::{column, invalid, sql_error, ReadError};
+use super::{column, invalid, is_null, sql_error, ReadError};
 
 // Live pointer observations are private; only the checked range is used for
 // classification. They are not serialized or retained by public DAO outputs.
@@ -60,6 +60,24 @@ pub(crate) fn inspected_refs(
 	row: &Row<'_>, index: usize,
 ) -> rusqlite::Result<crate::source_refs::InspectedRefs<Agent>> {
 	refs::<64>(row, index)
+}
+pub(crate) fn optional_unit_refs(
+	row: &Row<'_>, index: usize,
+) -> rusqlite::Result<Option<crate::source_refs::UnitRefs<Agent>>> {
+	if is_null(row, index)? {
+		Ok(None)
+	} else {
+		unit_refs(row, index).map(Some)
+	}
+}
+pub(crate) fn optional_inspected_refs(
+	row: &Row<'_>, index: usize,
+) -> rusqlite::Result<Option<crate::source_refs::InspectedRefs<Agent>>> {
+	if is_null(row, index)? {
+		Ok(None)
+	} else {
+		inspected_refs(row, index).map(Some)
+	}
 }
 
 #[cfg(fuzzing)]

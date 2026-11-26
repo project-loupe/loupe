@@ -24,6 +24,23 @@ pub struct NewResult<'a, RevisionS: Source> {
 	pub corroborates_result: Option<i64>,
 	pub corroborates_exclusion: Option<i64>,
 }
+/// Where a result was carried from. A result produced in its own generation
+/// has depth 0 and no other member set.
+// debug-ok: revision, rationale and ref owners redact; other members are numeric metadata.
+#[derive(Debug, Clone)]
+pub struct CarryProvenance {
+	pub from_result: Option<i64>,
+	pub depth: i64,
+	/// The commit of the generation the result was carried from.
+	pub base_commit_sha: Option<BoundedText<RevisionText, Db>>,
+	pub rationale: Option<BoundedText<Argument, Agent>>,
+	pub original_created_at: Option<i64>,
+	/// The unit and epoch named by the verbatim payload of a carried result.
+	pub origin_unit_id: Option<i64>,
+	pub origin_assignment_epoch: Option<i64>,
+	/// Inspected refs as they stand in the generation holding the result.
+	pub carried_refs: Option<InspectedRefs<Agent>>,
+}
 // debug-ok: content members delegate to redacted typed owners; other members are numeric identifiers or closed states.
 #[derive(Debug, Clone)]
 pub struct UnitResult {
@@ -42,6 +59,7 @@ pub struct UnitResult {
 	pub corroborates_result: Option<i64>,
 	pub corroborates_exclusion: Option<i64>,
 	pub created_at: i64,
+	pub carry: CarryProvenance,
 }
 pub fn insert<RevisionS: Source>(
 	scope: &crate::scope::RepoScope<'_>, new: &NewResult<'_, RevisionS>, now: i64,
@@ -76,7 +94,19 @@ pub fn list(scope: &crate::scope::RepoScope<'_>, unit: i64) -> Result<Vec<UnitRe
 	let tx = scope.conn;
 	Ok(tx.prepare(&format!("SELECT {COLUMNS} FROM review_unit_results WHERE review_unit_id=?1 AND EXISTS(SELECT 1 FROM review_units u JOIN review_generations g ON g.generation_id=u.generation_id WHERE u.review_unit_id=review_unit_results.review_unit_id AND g.repo_id=?2) ORDER BY review_unit_result_id"))?.query_map(params![unit,scope.repo_id],row)?.collect::<rusqlite::Result<_>>()?)
 }
-const COLUMNS: &str = "review_unit_result_id,review_unit_id,produced_by_job_id,commit_sha,profile_version,disposition,inspected_refs,counterevidence,proof_gaps,result_payload,invalidated,invalidated_reason,corroborates_review_unit_result_id,corroborates_inventory_exclusion_id,created_at,source,result_digest";
+const COLUMNS: &str = "review_unit_result_id,review_unit_id,produced_by_job_id,commit_sha,profile_version,disposition,inspected_refs,counterevidence,proof_gaps,result_payload,invalidated,invalidated_reason,corroborates_review_unit_result_id,corroborates_inventory_exclusion_id,created_at,source,result_digest,carried_from_result_id,carry_depth,carry_base_commit_sha,carry_rationale,original_created_at,origin_review_unit_id,origin_assignment_epoch,carried_refs";
+fn carry(r: &rusqlite::Row<'_>) -> rusqlite::Result<CarryProvenance> {
+	Ok(CarryProvenance {
+		from_result: r.get(17)?,
+		depth: r.get(18)?,
+		base_commit_sha: crate::ingress::optional_revision(r, 19)?,
+		rationale: crate::ingress::optional_argument(r, 20)?,
+		original_created_at: r.get(21)?,
+		origin_unit_id: r.get(22)?,
+		origin_assignment_epoch: r.get(23)?,
+		carried_refs: crate::ingress::optional_inspected_refs(r, 24)?,
+	})
+}
 fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<UnitResult> {
 	crate::ingress::require_agent_source(r, 15)?;
 	Ok(UnitResult {
@@ -95,12 +125,14 @@ fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<UnitResult> {
 		corroborates_result: r.get(12)?,
 		corroborates_exclusion: r.get(13)?,
 		created_at: r.get(14)?,
+		carry: carry(r)?,
 	})
 }
 pub(crate) fn validate_stored_rows(conn: &Connection) -> Result<()> {
 	crate::migrations::admission::scan(conn, "review_unit_results", COLUMNS, |r| {
 		crate::ingress::require_agent_source(r, 15)?;
 		if crate::ingress::checkpoint::is_modern(r, 9)? {
+			carry(r)?;
 			evidence_row(r).map_err(|_| crate::review::invalid_scalar(9))?;
 		} else {
 			row(r)?;
@@ -135,6 +167,7 @@ pub struct EvidenceResult {
 	pub invalidated: bool,
 	pub invalidated_reason: Option<BoundedText<Reason, Db>>,
 	pub created_at: i64,
+	pub carry: CarryProvenance,
 }
 pub fn insert_evidence<RevisionS: Source>(
 	scope: &crate::scope::RepoScope<'_>, new: &NewResultEvidence<'_, RevisionS>, now: i64,
@@ -185,6 +218,7 @@ fn evidence_row(r: &rusqlite::Row<'_>) -> Result<EvidenceResult> {
 	crate::ingress::require_agent_source(r, 15)?;
 	let payload = crate::ingress::checkpoint::unit_result(r, 9, 16)?;
 	let unit_id = r.get(1)?;
+	let carry = carry(r)?;
 	if let StoredEvidence::Recorded(value) = &payload
 		&& !projection_matches(
 			value,
@@ -207,6 +241,7 @@ fn evidence_row(r: &rusqlite::Row<'_>) -> Result<EvidenceResult> {
 		invalidated: r.get(10)?,
 		invalidated_reason: crate::ingress::optional_reason(r, 11)?,
 		created_at: r.get(14)?,
+		carry,
 	})
 }
 pub fn get_evidence(

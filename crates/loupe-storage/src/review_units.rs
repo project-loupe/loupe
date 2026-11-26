@@ -6,7 +6,7 @@ use loupe_core::text::{BoundedJson, BoundedText, Identifier};
 use loupe_provenance::{Agent, Db, Source};
 use rusqlite::{params, Connection, OptionalExtension, Row};
 
-use crate::review::{changed, classify, parsed, string_enum};
+use crate::review::{changed, classify, optional, parsed, string_enum};
 use crate::source_refs::UnitRefs;
 use crate::{inventory, ownership, Conflict, Entity, Error, Ownership, Result};
 
@@ -20,6 +20,7 @@ pub static UNIT_NEEDS_WORK: LazyLock<String> = LazyLock::new(|| {
 });
 string_enum!(Status { Open=>"open", Deferred=>"deferred", Retired=>"retired" });
 string_enum!(Priority { Urgent=>"urgent", High=>"high", Normal=>"normal", Background=>"background" });
+string_enum!(ImpactState { Pending=>"pending", Carry=>"carry", ReReview=>"re_review", Retire=>"retire" });
 pub struct NewUnit<'a, KeyS: Source> {
 	pub generation_id: i64,
 	pub client_key: &'a Identifier<ClientKey, KeyS>,
@@ -57,6 +58,11 @@ pub struct Unit {
 	pub assignment_epoch: i64,
 	pub created_by_job: Option<i64>,
 	pub created_at: i64,
+	/// Unset for a unit that is not subject to an impact decision.
+	pub impact_state: Option<ImpactState>,
+	pub impact_rationale: Option<BoundedText<Argument, Agent>>,
+	/// Refs dropped when the unit was carried because their paths are gone.
+	pub removed_refs: Option<UnitRefs<Agent>>,
 }
 // debug-ok: assignment metadata contains only the integer unit ID and epoch.
 #[derive(Debug, Clone, Copy)]
@@ -133,7 +139,7 @@ pub(crate) fn insert_admitted(
  .map_err(|e|classify(e,"review_units.generation_id, review_units.client_review_unit_key",Conflict::UnitKey))?;
 	Ok(tx.last_insert_rowid())
 }
-const COLUMNS:&str="review_unit_id,generation_id,client_review_unit_key,title,objective,status,defer_reason,priority_band,priority_proposal,source_refs,depends_on,closure_criteria,semantic_context,carry_depth,carried_from_review_unit_id,stale,stale_reason,assignment_epoch,created_by_job_id,created_at,source";
+const COLUMNS:&str="review_unit_id,generation_id,client_review_unit_key,title,objective,status,defer_reason,priority_band,priority_proposal,source_refs,depends_on,closure_criteria,semantic_context,carry_depth,carried_from_review_unit_id,stale,stale_reason,assignment_epoch,created_by_job_id,created_at,source,impact_state,impact_rationale,removed_refs";
 fn row(r: &Row<'_>) -> rusqlite::Result<Unit> {
 	crate::ingress::require_agent_source(r, 20)?;
 	Ok(Unit {
@@ -157,6 +163,9 @@ fn row(r: &Row<'_>) -> rusqlite::Result<Unit> {
 		assignment_epoch: r.get(17)?,
 		created_by_job: r.get(18)?,
 		created_at: r.get(19)?,
+		impact_state: optional(r, 21)?,
+		impact_rationale: crate::ingress::optional_argument(r, 22)?,
+		removed_refs: crate::ingress::optional_unit_refs(r, 23)?,
 	})
 }
 

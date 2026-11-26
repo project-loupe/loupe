@@ -4,12 +4,14 @@ use loupe_core::text::{BoundedJson, BoundedText};
 use loupe_provenance::{Agent, Db, Source};
 use rusqlite::{params, Connection, OptionalExtension, Row};
 
-use crate::review::{changed, classify, parsed, string_enum};
+use crate::review::{changed, classify, optional, parsed, string_enum};
 use crate::{inventory, ownership, Conflict, Entity, Error, Ownership, Result};
 
 string_enum!(State { Building => "building", Active => "active", Retired => "retired" });
 string_enum!(Coverage { Complete => "complete", Partial => "partial", Unknown => "unknown" });
 string_enum!(Corroboration { Pending => "pending", Sampled => "sampled", Satisfied => "satisfied", Contradicted => "contradicted" });
+string_enum!(CarryBasis { FreshRequested => "fresh_requested", FreshInterval => "fresh_interval", FreshAncestry => "fresh_ancestry", FreshManifest => "fresh_manifest", FreshSecurityModel => "fresh_security_model", FreshLimit => "fresh_limit", Carried => "carried" });
+string_enum!(Ancestry { Descendant => "descendant", NotDescendant => "not_descendant", Unknown => "unknown" });
 /// A modern frozen profile admitted from durable Agent content, never a
 /// reclassification of a legacy operator/database payload.
 // debug-ok: profile and digest owners redact; version is a positive scalar.
@@ -43,6 +45,12 @@ pub struct Generation {
 	pub activated_at: Option<i64>,
 	pub retired_at: Option<i64>,
 	pub retired_reason: Option<BoundedText<Reason, Db>>,
+	/// Unset before the successor is sealed and for a generation without a
+	/// predecessor.
+	pub carry_basis: Option<CarryBasis>,
+	pub predecessor_ancestry: Option<Ancestry>,
+	/// Unset without a profile, and for profiles stored before schema v8.
+	pub profile_created_at: Option<i64>,
 }
 // debug-ok: coverage rollup contains only readiness and counts of outstanding work.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -62,7 +70,7 @@ impl CoverageRollup {
 	}
 }
 
-const COLUMNS: &str = "generation_id,repo_id,predecessor_generation_id,generation_commit_sha,state,workflow_contract_version,profile_version,generated_profile,inventory_digest,coverage,corroboration_state,pending_follow_up,created_at,activated_at,retired_at,retired_reason,generated_profile_source";
+const COLUMNS: &str = "generation_id,repo_id,predecessor_generation_id,generation_commit_sha,state,workflow_contract_version,profile_version,generated_profile,inventory_digest,coverage,corroboration_state,pending_follow_up,created_at,activated_at,retired_at,retired_reason,generated_profile_source,carry_basis,predecessor_ancestry,profile_created_at";
 fn row(r: &Row<'_>) -> rusqlite::Result<Generation> {
 	crate::ingress::require_known_source(r, 16)?;
 	Ok(Generation {
@@ -82,6 +90,9 @@ fn row(r: &Row<'_>) -> rusqlite::Result<Generation> {
 		activated_at: r.get(13)?,
 		retired_at: r.get(14)?,
 		retired_reason: crate::ingress::optional_reason(r, 15)?,
+		carry_basis: optional(r, 17)?,
+		predecessor_ancestry: optional(r, 18)?,
+		profile_created_at: r.get(19)?,
 	})
 }
 

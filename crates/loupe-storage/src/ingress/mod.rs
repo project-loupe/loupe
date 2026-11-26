@@ -27,7 +27,7 @@ mod review_payload;
 mod tests;
 pub(crate) use app::{app, app_summary};
 use policy::{AuditName, JobDiagnostic, JobKindName, RevisionText};
-pub(crate) use refs::{inspected_refs, unit_refs};
+pub(crate) use refs::{inspected_refs, optional_inspected_refs, optional_unit_refs, unit_refs};
 pub(crate) use reporting::{reporting, scanner_document};
 pub(crate) use review_payload::{
 	drilldown_terminal, finding_evidence, survey_terminal, verification_terminal,
@@ -465,6 +465,18 @@ impl Validate<&[u8], Db> for StoredInventoryBytes {
 	) -> Result<Self::Output, Error> {
 		crate::inventory::RawPath::new(&mark, input.get())
 	}
+}
+
+pub(crate) fn optional_raw_path(
+	row: &Row<'_>, index: usize,
+) -> rusqlite::Result<Option<crate::inventory::RawPath<Db>>> {
+	if is_null(row, index)? {
+		return Ok(None);
+	}
+	blob(row, index)?
+		.validate(StoredInventoryBytes)
+		.map(Some)
+		.map_err(|error| admission_error(index, error))
 }
 
 pub(crate) fn stored_inventory_path(
