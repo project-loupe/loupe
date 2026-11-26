@@ -474,9 +474,11 @@ production triggers still use the legacy pipeline, so no campaign is opened and
 no phase work is leased outside tests.
 
 For existing installations, follow the
-[schema-v7 offline upgrade runbook](contrib/upgrading-schema-v7.md) before
+[schema-v8 offline upgrade runbook](contrib/upgrading-schema-v8.md) before
 deploying the new server. Stop workers and the old server, then take a
-verified backup. Queued legacy work may remain, but leased jobs block the migration.
+verified backup. A database older than v7 also needs the
+[schema-v7 runbook](contrib/upgrading-schema-v7.md): queued legacy work may
+remain, but leased jobs block that migration.
 The [historical v3 runbook](contrib/upgrading-schema-v3.md) documents the
 intervening migration for older databases.
 
@@ -579,13 +581,15 @@ to *Participating and @mentions* to hear only about threads you take
 part in.
 
 Upgrading an existing deployment requires the
-[schema-v7 offline procedure](contrib/upgrading-schema-v7.md) and a
+[schema-v8 offline procedure](contrib/upgrading-schema-v8.md) and a
 [coordinated protocol-4 rollout](contrib/upgrading-protocol-v4.md) of
 server, workers, CLI and web. Schema v4 introduced GitHub App
 compatibility without table changes; published v5/v6 add report identity
 and source metadata. The v7 migration rebuilds review storage and
 requires cleared leases and a verified
-backup. Do not upgrade a running mixed-version deployment.
+backup (see the [schema-v7 procedure](contrib/upgrading-schema-v7.md));
+v8 adds storage for successor generations that this release does not use
+yet. Do not upgrade a running mixed-version deployment.
 
 After the coordinated upgrade, configure the app, then switch repos
 one at a time with `loupectl repo set-github-reporting` (below), or

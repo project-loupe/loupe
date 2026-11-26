@@ -10,7 +10,8 @@ workers are leased only legacy jobs until the later cutover.
 The new server applies pending migrations automatically when opening the
 database. Schema v7 came with the coordinated
 [protocol-3 rollout](upgrading-protocol-v3.md); the current release requires
-the [protocol-4 rollout](upgrading-protocol-v4.md). Update server, workers, CLI
+the [protocol-4 rollout](upgrading-protocol-v4.md) and applies
+[schema v8](upgrading-schema-v8.md) in the same startup. Update server, workers, CLI
 and web together; there is no mixed-version window.
 
 ## Offline upgrade
