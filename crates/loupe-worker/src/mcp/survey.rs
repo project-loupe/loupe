@@ -50,7 +50,10 @@ const TEXTS: PhaseTexts = PhaseTexts {
 /// calls are read-only or are made safe to replay by identical content.
 fn unreachable(tool: SurveyTool) -> &'static str {
 	match tool {
-		SurveyTool::JobLimits | SurveyTool::Candidates => phase::READ_UNREACHABLE,
+		SurveyTool::JobLimits
+		| SurveyTool::Candidates
+		| SurveyTool::ListCarried
+		| SurveyTool::ChangedPaths => phase::READ_UNREACHABLE,
 		SurveyTool::PublishProfile => {
 			"the server could not be reached after retries; retry later with the identical publish_profile call"
 		},
@@ -60,7 +63,9 @@ fn unreachable(tool: SurveyTool) -> &'static str {
 		SurveyTool::ProposeUnit
 		| SurveyTool::Lead
 		| SurveyTool::UnitResult
-		| SurveyTool::Disposition => phase::UNREACHABLE,
+		| SurveyTool::Disposition
+		| SurveyTool::Classify
+		| SurveyTool::Reopen => phase::UNREACHABLE,
 	}
 }
 
@@ -238,5 +243,9 @@ fn operation(tool: SurveyTool) -> Operation {
 		SurveyTool::Disposition => Operation::McpSubmitInventoryDisposition,
 		SurveyTool::Candidates => Operation::McpQuerySameProjectLeadCandidates,
 		SurveyTool::Finalize => Operation::McpFinalizeSurvey,
+		SurveyTool::Classify => Operation::McpClassifyReviewUnit,
+		SurveyTool::ListCarried => Operation::McpListCarriedReviewUnits,
+		SurveyTool::Reopen => Operation::McpReopenCarriedReviewUnit,
+		SurveyTool::ChangedPaths => Operation::McpListChangedPaths,
 	}
 }

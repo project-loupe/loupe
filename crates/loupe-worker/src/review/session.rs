@@ -8,7 +8,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use loupe_proto::review_api::PhaseLimitsResponse;
 use loupe_proto::review_drilldown::DrilldownTerminalResponse;
-use loupe_proto::review_lease::{AssignedReviewFinding, AssignedReviewLead, ReviewLimits};
+use loupe_proto::review_lease::{
+	AssignedReviewFinding, AssignedReviewLead, ReviewLimits, ReviewSurveyContext,
+};
 use loupe_proto::review_terminal::SurveyTerminalResponse;
 use loupe_proto::review_verification::VerificationTerminalResponse;
 use loupe_proto::JobCapability;
@@ -41,19 +43,26 @@ pub struct SurveySessionParts {
 
 impl SurveySessionParts {
 	pub fn from_prepared(prepared: &PreparedSurvey, cancel: CancellationToken) -> Self {
-		let assignments = prepared.assignments.as_ref().map_or_else(Vec::new, |batch| {
-			batch
+		let assignments = match (&prepared.context, &prepared.assignments) {
+			(ReviewSurveyContext::Impact { assignments, .. }, _) => assignments
 				.as_slice()
 				.iter()
 				.map(|unit| (i64::from(unit.review_unit_id), unit.assignment_epoch.get()))
-				.collect()
-		});
+				.collect(),
+			(_, Some(batch)) => batch
+				.as_slice()
+				.iter()
+				.map(|unit| (i64::from(unit.review_unit_id), unit.assignment_epoch.get()))
+				.collect(),
+			(_, None) => Vec::new(),
+		};
 		Self {
 			job_id: prepared.job_id,
 			capability: prepared.job_capability.clone(),
 			recipe: match prepared.recipe {
 				SurveyRecipe::Bootstrap => RecipeClass::Bootstrap,
 				SurveyRecipe::ResolveTarget | SurveyRecipe::Ordinary(_) => RecipeClass::Ordinary,
+				SurveyRecipe::Impact => RecipeClass::Impact,
 			},
 			profile_published: prepared.profile_published(),
 			submit_by: at(prepared.limits.submit_by),
@@ -291,7 +300,7 @@ impl SurveySession {
 		let known = self.state().epochs.get(&review_unit_id).copied();
 		match self.recipe {
 			RecipeClass::Bootstrap => Some(known.unwrap_or(0)),
-			RecipeClass::Ordinary => known,
+			RecipeClass::Ordinary | RecipeClass::Impact => known,
 		}
 	}
 

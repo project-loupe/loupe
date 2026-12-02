@@ -69,6 +69,9 @@ pub enum SurveyRecipe {
 	Bootstrap,
 	ResolveTarget,
 	Ordinary(OrdinarySurveyRecipe),
+	/// Classifies a successor's touched units; its assignments stay in the
+	/// lease context.
+	Impact,
 }
 
 /// Everything later stages of a survey attempt need.
@@ -88,7 +91,8 @@ pub struct PreparedSurvey {
 	pub commit: ReviewCommit<Repo>,
 	/// The frozen profile, once published.
 	pub profile: Option<FrozenReviewProfile<Agent, Server>>,
-	/// Ordinary surveys' assignment batch, possibly empty.
+	/// Ordinary surveys' assignment batch, possibly empty. An impact
+	/// survey's assignments are in `context`.
 	pub assignments: Option<ReviewAssignments<Agent>>,
 	/// Remaining capacity read after the pin.
 	pub phase_limits: PhaseLimitsResponse,
@@ -159,9 +163,8 @@ pub async fn prepare(
 		ReviewSurveyContext::Ordinary { ordinary_recipe, .. } => {
 			SurveyRecipe::Ordinary(*ordinary_recipe)
 		},
-		ReviewSurveyContext::Impact { .. } | ReviewSurveyContext::Corroboration { .. } => {
-			return Err(PrepareError::UnsupportedLease)
-		},
+		ReviewSurveyContext::Impact { .. } => SurveyRecipe::Impact,
+		ReviewSurveyContext::Corroboration { .. } => return Err(PrepareError::UnsupportedLease),
 	};
 	let limits = provenance.limits;
 	let job =
@@ -172,7 +175,8 @@ pub async fn prepare(
 			target: PreparationTarget::Pinned { generation },
 			..
 		}
-		| ReviewSurveyContext::Ordinary { generation, .. } => Some(generation.commit_sha.expose()),
+		| ReviewSurveyContext::Ordinary { generation, .. }
+		| ReviewSurveyContext::Impact { generation, .. } => Some(generation.commit_sha.expose()),
 		_ => None,
 	};
 	let baseline = match &context {
@@ -231,13 +235,14 @@ pub async fn prepare(
 		},
 		(_, Some(_)) => return Err(PrepareError::UnexpectedSubject),
 	}
-	if recipe == SurveyRecipe::Bootstrap {
+	if matches!(recipe, SurveyRecipe::Bootstrap | SurveyRecipe::Impact) {
 		assignments = None;
 	}
 	let profile = profile.or_else(|| match &context {
 		ReviewSurveyContext::Bootstrap {
 			target: BootstrapTarget::Pinned { published_profile, .. },
 		} => published_profile.clone(),
+		ReviewSurveyContext::Impact { profile, .. } => Some(profile.clone()),
 		_ => None,
 	});
 	let phase_limits = client.limits(&job).await?;
@@ -1030,6 +1035,73 @@ mod tests {
 		.await;
 		assert!(matches!(prepared, Err(PrepareError::UnexpectedSubject)), "{prepared:?}");
 		assert_eq!(seen.len(), 3, "no limits read after a refused seal outcome");
+	}
+
+	pub(crate) fn impact_context(generation: &str, predecessor: &str) -> serde_json::Value {
+		json!({"recipe":"impact","generation":{"generation_id":3,"commit_sha":generation},
+			"predecessor":{"generation_id":2,"commit_sha":predecessor},
+			"profile":{"profile_version":1,"profile_digest":"b".repeat(64),
+				"profile":{"purpose":"carried profile"}},
+			"assignments":[{"review_unit_id":5,"assignment_epoch":4,"title":"Parser",
+				"objective":"Review parsing","source_refs":[{"path":"main.rs"}],
+				"removed_refs":[{"path":"gone.rs"}],"moved_refs":[],"dependants":[6],
+				"prior_conclusion":{"result_id":8,"disposition":"no_lead_found"}}],
+			"changed_paths":{"entries":[{"kind":"changed","old_path":null,"new_path":"main.rs"}],
+				"truncated":false}})
+	}
+
+	#[tokio::test]
+	async fn an_impact_survey_pins_the_generation_commit_and_keeps_its_lease() {
+		let (_origin, url, [root, tip, _]) = history();
+		let (base, seen) = scripted(vec![
+			("/pin-target", vec![prepared_pin(&root, json!(null))]),
+			("/limits", vec![limits()]),
+		])
+		.await;
+		let cache = tempfile::tempdir().unwrap();
+		let runner = runner(base, cache.path());
+		let security = JobSecurity::new(Default::default(), vec![]).unwrap();
+		let lease = lease_from(impact_context(&root, &tip), i64::MAX / 2, &url);
+		let Preparation::Ready(prepared) =
+			prepare(&runner, lease, &security, &CancellationToken::new()).await.unwrap()
+		else {
+			panic!("prepared")
+		};
+		assert_eq!(prepared.recipe, SurveyRecipe::Impact);
+		assert_eq!(prepared.commit.expose(), root);
+		assert!(prepared.assignments.is_none());
+		assert_eq!(
+			prepared.profile.as_ref().unwrap().profile.expose(),
+			r#"{"purpose":"carried profile"}"#
+		);
+		assert!(prepared.profile_published());
+		let seen = seen.lock().unwrap();
+		assert_eq!(
+			lines(&seen),
+			["post /v1/jobs/1/pin-target http/1.1", "get /v1/jobs/1/limits http/1.1"]
+		);
+		assert_eq!(seen[0].1["baseline_ancestry"], json!("none"));
+		let parts = crate::review::session::SurveySessionParts::from_prepared(
+			&prepared,
+			CancellationToken::new(),
+		);
+		assert_eq!(parts.recipe, crate::review::gate::RecipeClass::Impact);
+		assert_eq!(parts.assignments, [(5, 4)]);
+	}
+
+	#[tokio::test]
+	async fn an_impact_pin_marked_as_a_successor_fails_closed() {
+		let (_origin, url, [root, tip, _]) = history();
+		let marker = json!({"predecessor":{"generation_id":2,"commit_sha":tip},"mode":"upload"});
+		let (base, seen) = scripted(vec![("/pin-target", vec![prepared_pin(&root, marker)])]).await;
+		let cache = tempfile::tempdir().unwrap();
+		let runner = runner(base, cache.path());
+		let security = JobSecurity::new(Default::default(), vec![]).unwrap();
+		let lease = lease_from(impact_context(&root, &tip), i64::MAX / 2, &url);
+		let error =
+			prepare(&runner, lease, &security, &CancellationToken::new()).await.unwrap_err();
+		assert!(matches!(error, PrepareError::UnexpectedSubject), "{error}");
+		assert_eq!(seen.lock().unwrap().len(), 1);
 	}
 
 	fn runner(base: reqwest::Url, cache: &std::path::Path) -> Runner {

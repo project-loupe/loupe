@@ -126,6 +126,7 @@ impl<'a> From<&SurveyJobContext<'a>> for Context<'a> {
 				SurveyRecipe::Ordinary(OrdinarySurveyRecipe::SameCommitIncremental) => {
 					"same_commit_incremental"
 				},
+				SurveyRecipe::Impact => "impact",
 			},
 			attempt: c.attempt,
 			repo_id: c.repo_id,
