@@ -130,12 +130,18 @@ pub(super) fn lead_snapshot<E: From<Error>>(
 	else {
 		return Err(Failure::Defect(Reason::CompatibilityPolicy));
 	};
-	crate::inventory::verify_refs_raw(
-		tx,
-		plan.repo,
-		meta.generation_id,
-		evidence.source_refs.as_slice(),
-	)?;
+	// A carried lead's payload names its origin's paths; its current refs
+	// are the ones that must exist in this generation.
+	let carried: Option<crate::source_refs::UnitRefs<Agent>> = tx.query_row(
+		"SELECT carried_source_refs FROM leads WHERE lead_id=?1 AND carry_base_commit_sha IS NOT NULL",
+		[id],
+		|r| crate::ingress::optional_unit_refs(r, 0),
+	).optional()?.flatten();
+	let refs = match &carried {
+		Some(refs) => refs.as_slice(),
+		None => evidence.source_refs.as_slice(),
+	};
+	crate::inventory::verify_refs_raw(tx, plan.repo, meta.generation_id, refs)?;
 	let commit=tx.query_row("SELECT commit_sha FROM leads WHERE lead_id=?1 AND generation_id=?2 AND EXISTS(SELECT 1 FROM review_generations WHERE generation_id=?2 AND repo_id=?3)",params![id,meta.generation_id,plan.repo],|r|crate::ingress::profile::commit(r,0))?;
 	Ok(PhaseSubject::Lead { id, commit, evidence })
 }
