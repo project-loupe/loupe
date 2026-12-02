@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use loupe_core::text::policy::{Reason, RevisionText};
 use loupe_core::text::BoundedText;
 pub use loupe_core::ReviewIntent as KindHint;
-use loupe_core::{FollowUpTrigger, JobKind, JobState, PendingFollowUp};
+use loupe_core::{FollowUpRef, FollowUpTrigger, JobKind, JobState, PendingFollowUp};
 use loupe_provenance::Source;
 use rusqlite::{params, OptionalExtension};
 
@@ -53,10 +53,21 @@ pub struct OpenCampaign<'a, S: Source> {
 // debug-ok: opening outcomes contain only closed states and integer campaign/job IDs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Opened {
-	Created { campaign_id: i64, job_id: i64 },
-	Coalesced { campaign_id: i64 },
-	Pending { campaign_id: i64 },
-	Deferred { campaign_id: i64 },
+	Created {
+		campaign_id: i64,
+		job_id: i64,
+	},
+	/// Noted on the active campaign, which opens it once when it finishes.
+	Coalesced {
+		campaign_id: i64,
+	},
+	/// A scheduled request met an active campaign and was dropped.
+	Skipped {
+		campaign_id: i64,
+	},
+	Deferred {
+		campaign_id: i64,
+	},
 }
 
 fn get(scope: &RepoScope<'_>, id: i64) -> Result<campaigns::Campaign> {
@@ -79,6 +90,21 @@ pub fn open_with<S: Source>(
 	scope: &RepoScope<'_>, new: &OpenCampaign<'_, S>, policy: &CampaignPolicyV2,
 	fresh_review_interval_seconds: i64, now: i64,
 ) -> Result<Opened> {
+	open_resolved(
+		scope,
+		new,
+		policy,
+		|| fresh_review_due(scope, fresh_review_interval_seconds, now),
+		now,
+	)
+}
+
+/// Opens a campaign; `fresh_review_due` is asked only when an incremental
+/// campaign without a fresh request opens.
+fn open_resolved<S: Source>(
+	scope: &RepoScope<'_>, new: &OpenCampaign<'_, S>, policy: &CampaignPolicyV2,
+	fresh_review_due: impl FnOnce() -> Result<bool>, now: i64,
+) -> Result<Opened> {
 	scope.require_operator()?;
 	policy.validate()?;
 	let tx = scope.conn;
@@ -90,27 +116,33 @@ pub fn open_with<S: Source>(
 		)
 		.optional()?;
 	if let Some(campaign_id) = active {
-		let campaign = get(scope, campaign_id)?;
-		let Some(generation_id) = campaign.generation_id else {
-			return Ok(Opened::Pending { campaign_id });
-		};
-		let generation = generations::get(scope, generation_id)?
-			.ok_or(Error::NotFound(Entity::Generation, generation_id))?;
 		let trigger = match new.trigger {
+			campaigns::Trigger::Scheduled => return Ok(Opened::Skipped { campaign_id }),
 			campaigns::Trigger::Manual => FollowUpTrigger::Manual,
-			campaigns::Trigger::Scheduled => FollowUpTrigger::Scheduled,
 			campaigns::Trigger::CompatScanApi => FollowUpTrigger::CompatScanApi,
 			campaigns::Trigger::Reconciliation => FollowUpTrigger::Reconciliation,
 			campaigns::Trigger::Operator => FollowUpTrigger::Operator,
 		};
+		let campaign = get(scope, campaign_id)?;
 		let pending = PendingFollowUp::new(
-			generation.pending_follow_up.as_ref(),
+			campaign.pending_follow_up.as_ref(),
 			new.requested_ref.value(),
+			match new.requested_ref {
+				RequestedRef::Pinned(_) => FollowUpRef::Pinned,
+				RequestedRef::Branch(_) => FollowUpRef::Branch,
+			},
 			trigger,
 			new.kind_hint,
+			new.fresh,
 			now,
 		)?;
-		generations::coalesce_follow_up(scope, generation_id, &pending)?;
+		crate::review::changed(
+			tx.execute(
+				"UPDATE review_campaigns SET pending_follow_up=?2 WHERE campaign_id=?1 AND repo_id=?3 AND state='active'",
+				params![campaign_id, pending.canonical(), scope.repo_id],
+			)?,
+			Conflict::CampaignState,
+		)?;
 		return Ok(Opened::Coalesced { campaign_id });
 	}
 	let baseline: Option<loupe_core::text::BoundedText<RevisionText,loupe_provenance::Db>> = tx.query_row(
@@ -154,8 +186,7 @@ pub fn open_with<S: Source>(
 		let reason = if new.fresh {
 			Some(campaigns::FreshReason::Requested)
 		} else {
-			fresh_review_due(scope, fresh_review_interval_seconds, now)?
-				.then_some(campaigns::FreshReason::Interval)
+			fresh_review_due()?.then_some(campaigns::FreshReason::Interval)
 		};
 		tx.execute(
 			"UPDATE review_campaigns SET fresh_reason=?2 WHERE campaign_id=?1",
@@ -191,6 +222,122 @@ fn fresh_review_due(scope: &RepoScope<'_>, default_interval: i64, now: i64) -> R
 	)?;
 	let interval = interval.unwrap_or(default_interval);
 	Ok(last.is_none_or(|last| now.saturating_sub(last) >= interval))
+}
+
+/// Whether a campaign at the active generation `generation` would find no
+/// work: no unit needs a survey or awaits classification, and no drilldown,
+/// verification or continuation batch is pending. Blocked work is not
+/// pending, and an unresolved inventory entry is no work for a survey that
+/// has no unit naming it; a campaign at the same commit takes up neither.
+pub(crate) fn nothing_to_do_raw(
+	tx: &rusqlite::Connection, repo: i64, generation: i64,
+) -> Result<bool> {
+	Ok(tx.query_row(
+		&format!(
+			"SELECT EXISTS(SELECT 1 FROM review_generations WHERE generation_id=?1 AND repo_id=?2 AND state='active')
+			 AND NOT EXISTS(SELECT 1 FROM review_units u JOIN review_generations g ON g.generation_id=u.generation_id WHERE u.generation_id=?1 AND (({}) OR (u.status='open' AND u.impact_state='pending')))
+			 AND NOT EXISTS(SELECT 1 FROM lead_drilldown_intents WHERE generation_id=?1 AND repo_id=?2 AND state='pending')
+			 AND NOT EXISTS(SELECT 1 FROM finding_verification_intents WHERE repo_id=?2 AND state='pending')
+			 AND NOT EXISTS(SELECT 1 FROM survey_continuation_batches WHERE generation_id=?1 AND repo_id=?2 AND state='pending')",
+			*crate::review_units::UNIT_NEEDS_WORK
+		),
+		params![generation, repo],
+		|r| r.get(0),
+	)?)
+}
+
+/// Opens, once, the follow-up noted on the finished campaign `finished`: the
+/// newest request's reference, trigger and fresh intent, under the finished
+/// campaign's frozen policy. The note is cleared; a full-review note is held
+/// instead. A pinned request for the active commit with nothing to do opens
+/// nothing. A note that cannot be decoded, or whose policy cannot be
+/// loaded, is kept and its reason returned.
+fn honour_follow_up(
+	scope: &RepoScope<'_>, finished: i64, fresh_review_interval_seconds: i64, now: i64,
+) -> Result<std::result::Result<Option<Opened>, UnreadableFollowUp>> {
+	let tx = scope.conn;
+	let note = tx
+		.query_row(
+			"SELECT pending_follow_up FROM review_campaigns
+			 WHERE campaign_id=?1 AND repo_id=?2 AND state='finished' AND pending_follow_up IS NOT NULL",
+			params![finished, scope.repo_id],
+			|r| crate::ingress::follow_up_note(r, 0),
+		)
+		.optional()?
+		.flatten();
+	let Some(note) = note else {
+		return Ok(Err(UnreadableFollowUp::Note));
+	};
+	if note.full_review {
+		return Ok(Ok(None));
+	}
+	// A note that cannot be read stays in place; it is cleared only when it is
+	// honoured or there is definitely nothing to do.
+	let clear = || {
+		tx.execute(
+			"UPDATE review_campaigns SET pending_follow_up=NULL WHERE campaign_id=?1 AND repo_id=?2",
+			params![finished, scope.repo_id],
+		)
+	};
+	let Some(request) = note.request else {
+		return Ok(Err(UnreadableFollowUp::Note));
+	};
+	let (reference, fresh) = (request.reference, note.fresh);
+	let trigger = match request.trigger {
+		FollowUpTrigger::Manual => campaigns::Trigger::Manual,
+		FollowUpTrigger::Scheduled => campaigns::Trigger::Scheduled,
+		FollowUpTrigger::CompatScanApi => campaigns::Trigger::CompatScanApi,
+		FollowUpTrigger::Reconciliation => campaigns::Trigger::Reconciliation,
+		FollowUpTrigger::Operator => campaigns::Trigger::Operator,
+	};
+	let pinned = request.ref_kind == FollowUpRef::Pinned;
+	let due = !fresh && fresh_review_due(scope, fresh_review_interval_seconds, now)?;
+	if pinned && !fresh && !due {
+		let active: Option<i64> = tx
+			.query_row(
+				"SELECT generation_id FROM review_generations WHERE repo_id=?1 AND state='active' AND generation_commit_sha=?2 AND workflow_contract_version=?3",
+				params![scope.repo_id, reference.expose(), loupe_core::WORKFLOW_CONTRACT_VERSION],
+				|r| r.get(0),
+			)
+			.optional()?;
+		if let Some(generation) = active
+			&& nothing_to_do_raw(tx, scope.repo_id, generation)?
+		{
+			clear()?;
+			return Ok(Ok(None));
+		}
+	}
+	if pinned && !is_commit_sha(reference.expose()) {
+		return Ok(Err(UnreadableFollowUp::Note));
+	}
+	let Ok(policy) = admission::load_policy(scope, finished) else {
+		return Ok(Err(UnreadableFollowUp::Policy));
+	};
+	clear()?;
+	let opened = open_resolved(
+		scope,
+		&OpenCampaign {
+			trigger,
+			requested_ref: if pinned {
+				RequestedRef::Pinned(&reference)
+			} else {
+				RequestedRef::Branch(&reference)
+			},
+			base_sha: None,
+			kind_hint: KindHint::Incremental,
+			fresh,
+		},
+		&policy,
+		|| Ok(due),
+		now,
+	)?;
+	if let Opened::Created { campaign_id, .. } = opened {
+		tx.execute(
+			"UPDATE review_campaigns SET continuation_of_campaign_id=?2 WHERE campaign_id=?1 AND repo_id=?3",
+			params![campaign_id, finished, scope.repo_id],
+		)?;
+	}
+	Ok(Ok(Some(opened)))
 }
 
 /// A complete, lowercase Git object id (SHA-1 or SHA-256). The pinned commit
@@ -331,8 +478,26 @@ pub enum Finish {
 	DeadlineReached,
 }
 
-// debug-ok: the tick report contains only outcome counters.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+/// Why a finished campaign's follow-up note was left unhonoured.
+// debug-ok: closed reason only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum UnreadableFollowUp {
+	/// The note cannot be decoded.
+	Note,
+	/// The finished campaign's frozen policy cannot be loaded.
+	Policy,
+}
+impl UnreadableFollowUp {
+	pub fn as_str(self) -> &'static str {
+		match self {
+			Self::Note => "note",
+			Self::Policy => "policy",
+		}
+	}
+}
+
+// debug-ok: outcome counters, campaign ids and closed reasons only.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct TickReport {
 	pub enqueued: usize,
 	pub completed: usize,
@@ -340,6 +505,10 @@ pub struct TickReport {
 	pub budget_exhausted: usize,
 	/// A failed campaign transaction is rolled back; other campaigns proceed.
 	pub failed: usize,
+	/// Follow-up campaigns opened from notes of finished campaigns.
+	pub follow_ups: usize,
+	/// Finished campaigns whose follow-up note is kept but cannot be honoured.
+	pub unreadable_follow_ups: Vec<(i64, UnreadableFollowUp)>,
 }
 
 #[derive(Default)]
@@ -364,12 +533,36 @@ pub fn try_finish(
 
 /// Process-local scan progress, not persisted coverage or admission authority.
 /// The background owner retains this across ticks; restart safely rescans.
-#[derive(Default)]
 pub struct Maintenance {
 	identity: Option<std::sync::Arc<crate::db::DbIdentity>>,
 	cursors: BTreeMap<(i64, i64), Cursor>,
+	fresh_review_interval_seconds: i64,
+	reported_follow_ups: std::collections::BTreeSet<(i64, UnreadableFollowUp)>,
+}
+impl Default for Maintenance {
+	fn default() -> Self {
+		Self::new(DEFAULT_FRESH_REVIEW_INTERVAL_SECONDS)
+	}
 }
 impl Maintenance {
+	/// `fresh_review_interval_seconds` applies to the follow-up campaigns
+	/// the ticks open, for repositories without an interval of their own.
+	pub fn new(fresh_review_interval_seconds: i64) -> Self {
+		Self {
+			identity: None,
+			cursors: BTreeMap::new(),
+			fresh_review_interval_seconds,
+			reported_follow_ups: std::collections::BTreeSet::new(),
+		}
+	}
+
+	/// Whether this is the first time the finished campaign `campaign_id`'s
+	/// note is reported unreadable for `reason`; later calls for the same
+	/// pair return false.
+	pub fn first_unreadable(&mut self, campaign_id: i64, reason: UnreadableFollowUp) -> bool {
+		self.reported_follow_ups.insert((campaign_id, reason))
+	}
+
 	fn bind(&mut self, db: &Db) {
 		if self
 			.identity
@@ -377,6 +570,7 @@ impl Maintenance {
 			.is_none_or(|identity| !std::sync::Arc::ptr_eq(identity, &db.identity))
 		{
 			self.cursors.clear();
+			self.reported_follow_ups.clear();
 			self.identity = Some(db.identity.clone());
 		}
 	}
@@ -575,6 +769,44 @@ pub fn tick(
 			// The finish committed above; subsequent ticks cannot log this again.
 		}
 	}
+	// A prefilter only: `honour_follow_up` decodes the note and decides; the
+	// `kind_hint` test skips notes it would hold anyway.
+	let noted: Vec<(i64, i64)> = db.with_conn(|c| {
+		Ok(c.prepare(
+			"SELECT c.campaign_id,c.repo_id FROM review_campaigns c WHERE c.state='finished' AND c.pending_follow_up IS NOT NULL
+			 AND c.campaign_id=(SELECT MAX(x.campaign_id) FROM review_campaigns x WHERE x.repo_id=c.repo_id)
+			 AND (NOT json_valid(c.pending_follow_up) OR json_extract(c.pending_follow_up,'$.kind_hint') IS NOT 'full_review')
+			 ORDER BY c.campaign_id",
+		)?
+		.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+		.collect::<rusqlite::Result<_>>()?)
+	})?;
+	for (campaign_id, repo_id) in noted {
+		let opened = db.with_conn(|c| {
+			transaction::immediate(c, |tx| {
+				let committed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+				let scope = RepoScope {
+					conn: tx,
+					repo_id,
+					identity: &db.identity,
+					operator: true,
+					committed: &committed,
+				};
+				honour_follow_up(
+					&scope,
+					campaign_id,
+					maintenance.fresh_review_interval_seconds,
+					now,
+				)
+			})
+		});
+		match opened {
+			Ok(Ok(Some(Opened::Created { .. }))) => report.follow_ups += 1,
+			Ok(Ok(_)) => {},
+			Ok(Err(reason)) => report.unreadable_follow_ups.push((campaign_id, reason)),
+			Err(_) => report.failed += 1,
+		}
+	}
 	Ok(report)
 }
 
@@ -611,12 +843,12 @@ mod tests {
 			"public campaign open must validate policy even on the coalescing path"
 		);
 		db.with_conn(|conn| {
-			let pending: Option<String> = conn.query_row(
-				"SELECT pending_follow_up FROM review_generations WHERE generation_id=11",
+			let noted: i64 = conn.query_row(
+				"SELECT COUNT(*) FROM review_campaigns WHERE pending_follow_up IS NOT NULL",
 				[],
 				|row| row.get(0),
 			)?;
-			assert!(pending.is_none(), "invalid policy must not mutate the active generation");
+			assert_eq!(noted, 0, "invalid policy must not note a follow-up");
 			Ok(())
 		})
 		.unwrap();

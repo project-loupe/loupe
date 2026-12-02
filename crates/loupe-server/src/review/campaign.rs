@@ -2,7 +2,7 @@
 use loupe_provenance::Source;
 pub use loupe_storage::campaign_workflow::{
 	activate_generation, cancel, pin, replenish, Finish, KindHint, Maintenance, OpenCampaign,
-	Opened, RequestedRef, TickReport,
+	Opened, RequestedRef, TickReport, UnreadableFollowUp,
 };
 use loupe_storage::scope::RepoScope;
 use loupe_storage::{Conflict, Db, Error, Result};
@@ -40,6 +40,15 @@ pub fn tick(db: &Db, now: i64, maintenance: &mut Maintenance) -> Result<TickRepo
 	)?;
 	if report.failed != 0 {
 		tracing::warn!(failed = report.failed, "campaign transactions rolled back");
+	}
+	for &(campaign_id, reason) in &report.unreadable_follow_ups {
+		if maintenance.first_unreadable(campaign_id, reason) {
+			tracing::warn!(
+				campaign_id,
+				reason = reason.as_str(),
+				"follow-up note cannot be honoured"
+			);
+		}
 	}
 	if report.budget_exhausted != 0 {
 		tracing::info!(

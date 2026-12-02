@@ -102,8 +102,12 @@ async fn background_scheduler_does_not_allocate_or_notify_speculative_coverage()
 	let notified = arrived.notified();
 	tokio::pin!(notified);
 	notified.as_mut().enable();
-	let handle =
-		loupe_server::background::spawn_scheduler(db.clone(), arrived.clone(), cancelled.clone());
+	let handle = loupe_server::background::spawn_scheduler(
+		db.clone(),
+		arrived.clone(),
+		cancelled.clone(),
+		ReviewPolicy::default().fresh_review_interval_seconds,
+	);
 	let notification = tokio::time::timeout(std::time::Duration::from_millis(100), notified).await;
 	cancelled.cancel();
 	handle.await.unwrap();

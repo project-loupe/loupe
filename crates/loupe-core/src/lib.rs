@@ -24,7 +24,9 @@
 mod record;
 mod pending_follow_up;
 mod scanner;
-pub use pending_follow_up::{FollowUpTrigger, PendingFollowUp, ReviewIntent};
+pub use pending_follow_up::{
+	FollowUpNote, FollowUpRef, FollowUpRequest, FollowUpTrigger, PendingFollowUp, ReviewIntent,
+};
 pub use scanner::ScannerDocument;
 pub mod canonical;
 pub mod carry_plan;

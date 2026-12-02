@@ -206,19 +206,21 @@ fn published(input: &mut ByteSource<'_>) {
 fn deferred(input: &mut ByteSource<'_>) {
 	let Some((receipt_id, raw_receipt)) = review_id(input) else { return };
 	let Some((commit_sha, _, raw_commit, _)) = receipt_metadata(input) else { return };
+	let Some(nothing_to_do) = input.u8().map(|byte| byte & 1 == 1) else { return };
+	let (reason, raw_reason) = if nothing_to_do {
+		(UnsupportedRecipe::NothingToDo, "nothing_to_do")
+	} else {
+		(UnsupportedRecipe::UnsupportedRecipe, "unsupported_recipe")
+	};
 	let value: PinTargetResponse<Agent, Agent> = PinTargetResponse::Deferred {
 		protocol_version: ReviewProtocol,
-		receipt: PreparationDeferral {
-			receipt_id,
-			commit_sha,
-			reason: UnsupportedRecipe::UnsupportedRecipe,
-		},
+		receipt: PreparationDeferral { receipt_id, commit_sha, reason },
 	};
 	assert_response(
 		&value,
 		json!({"outcome": "deferred", "protocol_version": PROTOCOL, "receipt": {
 			"receipt_id": raw_receipt, "commit_sha": raw_commit,
-			"reason": "unsupported_recipe"}}),
+			"reason": raw_reason}}),
 	);
 }
 

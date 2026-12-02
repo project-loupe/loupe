@@ -52,15 +52,17 @@ fn pin_digest(request: &PinTargetRequest<Worker>) -> Result<[u8; 32]> {
 }
 
 fn deferred(receipt: &Receipt, commit: ReviewCommit<Db>) -> Result<PinTargetResponse<Agent, Db>> {
-	if receipt.terminal_reason.expose() != "unsupported_recipe" {
-		return Err(ApiError::denied());
-	}
+	let reason = match receipt.terminal_reason.expose() {
+		"unsupported_recipe" => UnsupportedRecipe::UnsupportedRecipe,
+		"nothing_to_do" => UnsupportedRecipe::NothingToDo,
+		_ => return Err(ApiError::denied()),
+	};
 	Ok(PinTargetResponse::Deferred {
 		protocol_version: ReviewProtocol,
 		receipt: PreparationDeferral {
 			receipt_id: receipt.receipt_id.try_into().map_err(ApiError::invalid)?,
 			commit_sha: commit,
-			reason: UnsupportedRecipe::UnsupportedRecipe,
+			reason,
 		},
 	})
 }
@@ -88,6 +90,9 @@ pub async fn pin_target(
 		};
 		let PinOutcome::Prepared(scope) =
 			tx.pin_target(&request.commit_sha, ancestry, authority::policy)?;
+		if let Some((receipt, commit)) = scope.end_without_work(&digest)? {
+			return deferred(&receipt, commit);
+		}
 		envelope::preparation(scope.preparation_snapshot()?)
 	})
 }

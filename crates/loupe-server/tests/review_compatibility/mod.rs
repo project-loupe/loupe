@@ -69,14 +69,20 @@ async fn quiescent_reset_purges_derived_state_and_next_open_bootstraps() {
 			Ok(())
 		})
 		.unwrap();
+	f.offline
+		.external_corruption(|conn| {
+			assert!(conn.query_row(
+				"SELECT pending_follow_up IS NULL FROM review_generations WHERE generation_id=?1",
+				[generation],
+				|r| r.get::<_, bool>(0)
+			)?);
+			Ok(())
+		})
+		.unwrap();
 	let replacement = common::with_repo(&f.state.db, 1, |scope| {
 		let retired = loupe_storage::generations::get(scope, generation)?.unwrap();
 		assert_eq!(retired.state, loupe_storage::generations::State::Retired);
-		assert!(
-			retired.generated_profile.is_none()
-				&& retired.inventory_digest.is_none()
-				&& retired.pending_follow_up.is_none()
-		);
+		assert!(retired.generated_profile.is_none() && retired.inventory_digest.is_none());
 		let campaign::Opened::Created { campaign_id, job_id } = campaign::open(
 			scope,
 			&campaign::OpenCampaign {

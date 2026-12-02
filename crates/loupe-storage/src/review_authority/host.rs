@@ -45,7 +45,10 @@ impl PhaseTransaction<'_> {
 			digest,
 		)? {
 			crate::terminal_receipt::Replayed::Receipt(receipt) => {
-				if receipt.terminal_reason.expose() != "unsupported_recipe" {
+				if !matches!(
+					receipt.terminal_reason.expose(),
+					"unsupported_recipe" | "nothing_to_do"
+				) {
 					return Ok(PinReplay::Reject(crate::terminal_receipt::Reject::Denied));
 				}
 				let commit = self.conn.query_row(
@@ -135,6 +138,54 @@ impl PhaseTransaction<'_> {
 impl PhaseScope<'_, '_> {
 	pub fn is_bootstrap(&self) -> bool {
 		self.bootstrap
+	}
+
+	/// Ends a follow-up campaign's first survey at its pin when the campaign
+	/// is not fresh, pinned the active generation, and finds nothing to do:
+	/// the job succeeds with a `nothing_to_do` receipt bound to the pin
+	/// request's `digest`, and the campaign finishes. `None` leaves the job
+	/// running.
+	pub fn end_without_work(
+		&self, digest: &[u8; 32],
+	) -> Result<Option<(Box<crate::terminal_receipt::Receipt>, ReviewCommit<loupe_provenance::Db>)>>
+	{
+		let conn = self.transaction.conn;
+		let (repo, job, campaign) = (self.job.repo_id, self.job.id, self.job.campaign_id);
+		let Some(generation) = self.job.generation_id else { return Ok(None) };
+		if self.access != Access::Domain || self.job.phase != Phase::Survey || self.bootstrap {
+			return Ok(None);
+		}
+		let follow_up: bool = conn.query_row(
+			"SELECT c.continuation_of_campaign_id IS NOT NULL AND c.fresh_reason IS NULL AND c.recipe='incremental' AND c.state='active'
+			 AND NOT EXISTS(SELECT 1 FROM job_assigned_review_units a WHERE a.job_id=?3)
+			 AND NOT EXISTS(SELECT 1 FROM jobs j WHERE j.campaign_id=?1 AND j.id<>?3 AND j.state IN('queued','leased'))
+			 AND EXISTS(SELECT 1 FROM jobs j WHERE j.id=?3 AND j.state='leased' AND json_valid(j.recipe) AND json_extract(j.recipe,'$.recipe') IN('incremental','coverage'))
+			 FROM review_campaigns c WHERE c.campaign_id=?1 AND c.repo_id=?2 AND c.generation_id=?4",
+			params![campaign, repo, job, generation],
+			|r| r.get(0),
+		)?;
+		if !follow_up || !crate::campaign_workflow::nothing_to_do_raw(conn, repo, generation)? {
+			return Ok(None);
+		}
+		let hash = self.transaction.capability_hash.ok_or_else(denied)?;
+		let now = self.transaction.now;
+		conn.execute(
+			"INSERT INTO job_terminal_receipts(job_id,phase,terminal_reason,pinned_commit_sha,effective_recipe,result_digest,finishing_capability_hash,created_at)
+			 SELECT j.id,'survey','nothing_to_do',j.head_sha,j.recipe,?2,?3,?4 FROM jobs j WHERE j.id=?1",
+			params![job, digest.as_slice(), hash.as_slice(), now],
+		)?;
+		conn.execute(
+			"UPDATE jobs SET state='succeeded',finished_at=?2,lease_expires_at=NULL WHERE id=?1 AND repo_id=?3 AND state='leased'",
+			params![job, now, repo],
+		)?;
+		crate::campaigns::finish_nothing_to_do_raw(conn, repo, campaign, now)?;
+		let receipt = crate::terminal_receipt::get_raw(conn, job)?.ok_or_else(denied)?;
+		let commit = conn.query_row(
+			"SELECT pinned_commit_sha FROM job_terminal_receipts WHERE job_id=?1",
+			[job],
+			|row| crate::ingress::profile::commit(row, 0),
+		)?;
+		Ok(Some((Box::new(receipt), commit)))
 	}
 
 	fn bootstrap_generation(&self) -> Result<i64> {

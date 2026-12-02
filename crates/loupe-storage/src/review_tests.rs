@@ -373,7 +373,6 @@ fn profiles_are_canonical_versioned_and_frozen_on_retirement() {
 		assert_eq!(stored,profile.expose()); assert_eq!(digest,profile.digest());
 		g::retire(&crate::test_support::scope(tx, 1),11,&reason(),2)?;
 		assert!(g::set_profile(&crate::test_support::scope(tx, 1),11,3,&profile).is_err());
-		assert!(g::set_pending_follow_up(&crate::test_support::scope(tx, 1),11,&payload()).is_err());
 		Ok(())
 	})).unwrap();
 }

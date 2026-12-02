@@ -183,7 +183,7 @@ fn open_pins_only_known_commits_and_freezes_policy() {
 }
 
 #[test]
-fn pending_triggers_do_not_write_and_pinned_triggers_coalesce_boundedly() {
+fn triggers_before_and_after_the_pin_coalesce_boundedly_on_the_campaign() {
 	let db = fixture();
 	db.with_conn(|c| {
 		transaction::immediate(c, |tx| {
@@ -201,10 +201,10 @@ fn pending_triggers_do_not_write_and_pinned_triggers_coalesce_boundedly() {
 					&ReviewPolicy::default(),
 					1
 				)?,
-				Opened::Pending { campaign_id: campaign }
+				Opened::Coalesced { campaign_id: campaign }
 			);
-			assert_eq!(tx.total_changes(), before, "pending must not pretend to persist a trigger");
-			let generation = campaign::pin(
+			assert!(tx.total_changes() > before, "a request before the pin is noted");
+			campaign::pin(
 				&crate::test_support::scope(tx, 1),
 				campaign,
 				job,
@@ -224,12 +224,13 @@ fn pending_triggers_do_not_write_and_pinned_triggers_coalesce_boundedly() {
 					Opened::Coalesced { campaign_id: campaign }
 				);
 			}
-			let follow = generations::get(&crate::test_support::scope(tx, 1), generation)?
+			let follow = campaigns::get(&crate::test_support::scope(tx, 1), campaign)?
 				.unwrap()
 				.pending_follow_up
 				.unwrap();
 			let value: serde_json::Value = serde_json::from_str(follow.expose()).unwrap();
 			assert_eq!(value["triggers"].as_array().unwrap().len(), 16);
+			assert_eq!(value["newest_ref_kind"], "pinned");
 			assert_eq!(value["triggers"][0]["ref"], "next-4");
 			assert_eq!(value["newest_ref"], "next-19");
 			Ok(())
@@ -242,7 +243,7 @@ fn pending_triggers_do_not_write_and_pinned_triggers_coalesce_boundedly() {
 fn coalescing_retains_the_strongest_kind_hint_after_truncation() {
 	for full_review in [true, false] {
 		let db = fixture();
-		let (campaign_id, generation_id) = db
+		let (campaign_id, ()) = db
 			.with_conn(|conn| {
 				transaction::immediate(conn, |tx| {
 					let (campaign_id, _) = created(campaign::open(
@@ -251,20 +252,18 @@ fn coalescing_retains_the_strongest_kind_hint_after_truncation() {
 						&ReviewPolicy::default(),
 						0,
 					)?);
-					let generation_id =
-						campaigns::get(&crate::test_support::scope(tx, 1), campaign_id)?
-							.unwrap()
-							.generation_id
-							.unwrap();
 					// Older version-1 payloads have no kind hints. Keep them readable.
-					generations::set_pending_follow_up(
-						&crate::test_support::scope(tx, 1),
-						generation_id,
-						&common::marked::operator::json::<Payload>(
-							r#"{"version":1,"triggers":[{"trigger":"manual","ref":"old","at":0}],"newest_ref":"old"}"#,
-						),
+					tx.execute(
+						"UPDATE review_campaigns SET pending_follow_up=?2 WHERE campaign_id=?1",
+						rusqlite::params![
+							campaign_id,
+							common::marked::operator::json::<Payload>(
+								r#"{"version":1,"triggers":[{"trigger":"manual","ref":"old","at":0}],"newest_ref":"old"}"#,
+							)
+							.expose()
+						],
 					)?;
-					Ok((campaign_id, generation_id))
+					Ok((campaign_id, ()))
 				})
 			})
 			.unwrap();
@@ -291,7 +290,7 @@ fn coalescing_retains_the_strongest_kind_hint_after_truncation() {
 			.unwrap();
 		}
 		db.with_conn(|conn| {
-			let pending = generations::get(&crate::test_support::scope(conn, 1), generation_id)?
+			let pending = campaigns::get(&crate::test_support::scope(conn, 1), campaign_id)?
 				.unwrap()
 				.pending_follow_up
 				.unwrap();

@@ -192,6 +192,7 @@ pub async fn serve(cfg: Config, state: AppState) -> Result<ServeHandle> {
 	let local_addr = listener.local_addr().context("local_addr on bound listener")?;
 	let db = state.db.clone();
 	let job_arrived = state.job_arrived.clone();
+	let fresh_review_interval_seconds = state.review_policy.fresh_review_interval_seconds;
 	let app = router(state);
 
 	let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
@@ -199,7 +200,12 @@ pub async fn serve(cfg: Config, state: AppState) -> Result<ServeHandle> {
 
 	let cancel = tokio_util::sync::CancellationToken::new();
 	let bg_joins = vec![
-		crate::background::spawn_scheduler(db.clone(), job_arrived, cancel.clone()),
+		crate::background::spawn_scheduler(
+			db.clone(),
+			job_arrived,
+			cancel.clone(),
+			fresh_review_interval_seconds,
+		),
 		crate::background::spawn_reaper(db, cancel.clone()),
 	];
 

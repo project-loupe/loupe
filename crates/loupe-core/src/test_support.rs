@@ -58,3 +58,7 @@ pub(crate) fn manifest_entry(
 	})
 	.unwrap()
 }
+
+pub(crate) fn follow_up_note(raw: &str) -> Option<crate::FollowUpNote<Agent>> {
+	fixture(raw, |raw, mark| crate::FollowUpNote::decode(mark, raw))
+}

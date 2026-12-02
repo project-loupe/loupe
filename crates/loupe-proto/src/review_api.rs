@@ -262,11 +262,14 @@ pub struct PreparationDeferral<S: Source> {
 	pub commit_sha: ReviewCommit<S>,
 	pub reason: UnsupportedRecipe,
 }
+/// Why a preparation ended at its pin without running an agent.
 // debug-ok: closed refusal reason with no content.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum UnsupportedRecipe {
 	UnsupportedRecipe,
+	/// A follow-up campaign pinned the reviewed commit and found no work.
+	NothingToDo,
 }
 
 /// What the worker does with a successor generation after the pin.

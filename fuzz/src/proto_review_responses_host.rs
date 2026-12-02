@@ -67,7 +67,8 @@ fn structured(input: &mut ByteSource<'_>) -> Option<()> {
 			} else {
 				json!({"outcome": "deferred", "protocol_version": PROTOCOL,
 					"receipt": {"receipt_id": generation, "commit_sha": commit,
-						"reason": "unsupported_recipe"}})
+						"reason": if shape & 2 == 0 { "unsupported_recipe" } else {
+							"nothing_to_do" }}})
 			};
 			accept(&|raw| review_response_carrying(PinTargetResponseDecoder, raw), response, false);
 		},

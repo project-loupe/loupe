@@ -711,7 +711,15 @@ const NEXT: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 /// Bootstraps one reviewed unit on `z.rs`, then prepares a successor whose
 /// `z.rs` changed and was carried; returns the touched unit's predecessor.
 async fn carried_successor(f: &Fixture) -> i64 {
-	let mut maintenance = campaign::Maintenance::default();
+	let unit = reviewed_bootstrap(f).await;
+	campaign::tick(&f.state.db, now(), &mut campaign::Maintenance::default()).unwrap();
+	prepare_changed_successor(f).await;
+	unit
+}
+
+/// Bootstraps one unit on `z.rs` with a result and a mapping, so the active
+/// generation has nothing left to do; the campaign has not been ticked.
+async fn reviewed_bootstrap(f: &Fixture) -> i64 {
 	let survey = bootstrap(f).await;
 	let unit = unit(f, &survey, "boundary").await;
 	post(f, 0, &survey, "review-unit-results", result("source", unit, 0, &[])).await;
@@ -726,8 +734,6 @@ async fn carried_successor(f: &Fixture) -> i64 {
 	)
 	.await;
 	post(f, 0, &survey, "finalize-survey", terminal_survey()).await;
-	campaign::tick(&f.state.db, now(), &mut maintenance).unwrap();
-	prepare_changed_successor(f).await;
 	unit
 }
 
@@ -1120,4 +1126,288 @@ async fn blocked_verification_is_admitted_first_in_the_successor_campaign_and_se
 			1
 		);
 	}
+}
+
+fn request(
+	f: &Fixture, trigger: loupe_storage::campaigns::Trigger, reference: Option<&str>,
+	kind_hint: campaign::KindHint, fresh: bool,
+) -> campaign::Opened {
+	common::with_repo(&f.state.db, 1, |scope| {
+		let branch = common::marked::operator::text("main");
+		let pinned = reference.map(common::marked::operator::text);
+		campaign::open(
+			scope,
+			&campaign::OpenCampaign {
+				trigger,
+				requested_ref: match &pinned {
+					Some(sha) => campaign::RequestedRef::Pinned(sha),
+					None => campaign::RequestedRef::Branch(&branch),
+				},
+				base_sha: None,
+				kind_hint,
+				fresh,
+			},
+			&f.state.review_policy,
+			now(),
+		)
+	})
+	.unwrap()
+}
+
+fn text(f: &Fixture, sql: &str) -> Option<String> {
+	f.offline.external_corruption(|conn| Ok(conn.query_row(sql, [], |row| row.get(0))?)).unwrap()
+}
+
+#[tokio::test]
+async fn an_explicit_request_during_a_campaign_opens_one_follow_up_and_a_scheduled_one_none() {
+	use loupe_storage::campaigns::Trigger;
+	let f = memory(ReviewPolicy::default());
+	assert!(
+		matches!(
+			request(&f, Trigger::Manual, None, campaign::KindHint::Incremental, false),
+			campaign::Opened::Coalesced { campaign_id: 1 }
+		),
+		"a request before the first pin is noted"
+	);
+	assert!(!matches!(
+		request(&f, Trigger::Scheduled, None, campaign::KindHint::Incremental, false),
+		campaign::Opened::Coalesced { .. }
+	));
+	let note: Value = serde_json::from_str(
+		&text(&f, "SELECT pending_follow_up FROM review_campaigns WHERE campaign_id=1").unwrap(),
+	)
+	.unwrap();
+	assert_eq!(note["triggers"].as_array().unwrap().len(), 1, "a scheduled trigger writes no note");
+	assert_eq!(
+		(note["newest_ref"].clone(), note["newest_ref_kind"].clone()),
+		(json!("main"), json!("branch"))
+	);
+	assert!(note.get("unsupported_review").is_none());
+	reviewed_bootstrap(&f).await;
+	let mut maintenance = campaign::Maintenance::default();
+	campaign::tick(&f.state.db, now(), &mut maintenance).unwrap();
+	campaign::tick(&f.state.db, now(), &mut maintenance).unwrap();
+	assert_eq!(scalar(&f, "SELECT COUNT(*) FROM review_campaigns"), 2, "opened once");
+	assert_eq!(
+		scalar(&f, "SELECT COUNT(*) FROM review_campaigns WHERE campaign_id=2 AND state='active' AND continuation_of_campaign_id=1 AND fresh_reason IS NULL"),
+		1
+	);
+	assert_eq!(
+		text(&f, "SELECT pending_follow_up FROM review_campaigns WHERE campaign_id=1"),
+		None
+	);
+	let preparation = phase(&f, 1, "review:survey:v1").await;
+	let pinned = pin(&f, 1, &preparation).await;
+	assert_eq!(pinned["outcome"], "deferred", "{pinned}");
+	assert_eq!(pinned["receipt"]["reason"], "nothing_to_do");
+	assert_eq!(pin(&f, 1, &preparation).await, pinned, "a repeated pin replays");
+	assert_eq!(
+		text(&f, "SELECT terminal_reason FROM review_campaigns WHERE campaign_id=2").as_deref(),
+		Some("nothing_to_do")
+	);
+	assert_eq!(
+		scalar(
+			&f,
+			&format!(
+				"SELECT COUNT(*) FROM jobs WHERE id={} AND state='succeeded'",
+				preparation.job_id
+			)
+		),
+		1
+	);
+	campaign::tick(&f.state.db, now(), &mut maintenance).unwrap();
+	assert_eq!(scalar(&f, "SELECT COUNT(*) FROM review_campaigns"), 2);
+	assert!(claim(&f, 0, &[], &["review:survey:v1"]).await.is_none());
+}
+
+#[tokio::test]
+async fn a_follow_up_with_nothing_to_do_or_a_full_review_opens_nothing() {
+	use loupe_storage::campaigns::Trigger;
+	for full_review in [false, true] {
+		let f = memory(ReviewPolicy::default());
+		let opened = if full_review {
+			request(&f, Trigger::Operator, None, campaign::KindHint::FullReview, false)
+		} else {
+			request(&f, Trigger::Operator, Some(SHA), campaign::KindHint::Incremental, false)
+		};
+		assert!(matches!(opened, campaign::Opened::Coalesced { campaign_id: 1 }));
+		reviewed_bootstrap(&f).await;
+		campaign::tick(&f.state.db, now(), &mut campaign::Maintenance::default()).unwrap();
+		assert_eq!(
+			scalar(&f, "SELECT COUNT(*) FROM review_campaigns"),
+			1,
+			"full review {full_review}"
+		);
+		assert_eq!(
+			text(&f, "SELECT pending_follow_up FROM review_campaigns WHERE campaign_id=1")
+				.is_some(),
+			full_review,
+			"a full-review note is held until it can be honoured"
+		);
+	}
+}
+
+#[tokio::test]
+async fn a_follow_up_note_that_cannot_be_honoured_is_kept() {
+	let f = memory(ReviewPolicy::default());
+	assert!(matches!(
+		request(
+			&f,
+			loupe_storage::campaigns::Trigger::Operator,
+			None,
+			campaign::KindHint::Incremental,
+			false
+		),
+		campaign::Opened::Coalesced { campaign_id: 1 }
+	));
+	f.offline
+		.external_corruption(|conn| {
+			conn.execute(
+				"UPDATE review_campaigns SET pending_follow_up=json_set(pending_follow_up,'$.newest_trigger','unknown') WHERE campaign_id=1",
+				[],
+			)?;
+			Ok(())
+		})
+		.unwrap();
+	reviewed_bootstrap(&f).await;
+	let tick = || {
+		campaign::tick(&f.state.db, now(), &mut campaign::Maintenance::default())
+			.unwrap()
+			.unreadable_follow_ups
+	};
+	assert_eq!(tick(), [(1, campaign::UnreadableFollowUp::Note)], "the note is reported");
+	assert_eq!(scalar(&f, "SELECT COUNT(*) FROM review_campaigns"), 1);
+	assert!(
+		text(&f, "SELECT pending_follow_up FROM review_campaigns WHERE campaign_id=1").is_some(),
+		"a note that cannot be read is not dropped"
+	);
+	let corrupt = |sql: &'static str| {
+		f.offline
+			.external_corruption(|conn| {
+				conn.execute(sql, [])?;
+				Ok(())
+			})
+			.unwrap()
+	};
+	corrupt("UPDATE review_campaigns SET pending_follow_up=json_set(pending_follow_up,'$.newest_trigger','operator'),effective_policy='{}' WHERE campaign_id=1");
+	assert_eq!(tick(), [(1, campaign::UnreadableFollowUp::Policy)]);
+	assert_eq!(scalar(&f, "SELECT COUNT(*) FROM review_campaigns"), 1);
+	corrupt("UPDATE review_campaigns SET pending_follow_up='{' WHERE campaign_id=1");
+	assert_eq!(
+		tick(),
+		[(1, campaign::UnreadableFollowUp::Note)],
+		"a note that is not JSON is reported on every tick"
+	);
+}
+
+#[tokio::test]
+async fn a_kept_follow_up_note_is_warned_of_once_per_reason() {
+	let f = memory(ReviewPolicy::default());
+	assert!(matches!(
+		request(
+			&f,
+			loupe_storage::campaigns::Trigger::Operator,
+			None,
+			campaign::KindHint::Incremental,
+			false
+		),
+		campaign::Opened::Coalesced { campaign_id: 1 }
+	));
+	f.offline
+		.external_corruption(|conn| {
+			conn.execute(
+				"UPDATE review_campaigns SET pending_follow_up=json_set(pending_follow_up,'$.newest_trigger','unknown') WHERE campaign_id=1",
+				[],
+			)?;
+			Ok(())
+		})
+		.unwrap();
+	reviewed_bootstrap(&f).await;
+	let mut maintenance = campaign::Maintenance::default();
+	for _ in 0..3 {
+		assert_eq!(
+			campaign::tick(&f.state.db, now(), &mut maintenance).unwrap().unreadable_follow_ups,
+			[(1, campaign::UnreadableFollowUp::Note)],
+			"the note is reported on every tick"
+		);
+	}
+	// The server warns of an unreadable note only when this is the first
+	// report of its campaign and reason.
+	assert!(!maintenance.first_unreadable(1, campaign::UnreadableFollowUp::Note), "warned once");
+	f.offline
+		.external_corruption(|conn| {
+			conn.execute(
+				"UPDATE review_campaigns SET pending_follow_up=json_set(pending_follow_up,'$.newest_trigger','operator'),effective_policy='{}' WHERE campaign_id=1",
+				[],
+			)?;
+			Ok(())
+		})
+		.unwrap();
+	for _ in 0..2 {
+		assert_eq!(
+			campaign::tick(&f.state.db, now(), &mut maintenance).unwrap().unreadable_follow_ups,
+			[(1, campaign::UnreadableFollowUp::Policy)]
+		);
+	}
+	assert!(
+		!maintenance.first_unreadable(1, campaign::UnreadableFollowUp::Policy),
+		"a new reason is warned of once"
+	);
+}
+
+#[tokio::test]
+async fn a_fresh_request_during_a_campaign_opens_a_fresh_follow_up() {
+	let f = memory(ReviewPolicy::default());
+	assert!(matches!(
+		request(
+			&f,
+			loupe_storage::campaigns::Trigger::Manual,
+			Some(SHA),
+			campaign::KindHint::Incremental,
+			true
+		),
+		campaign::Opened::Coalesced { campaign_id: 1 }
+	));
+	reviewed_bootstrap(&f).await;
+	campaign::tick(&f.state.db, now(), &mut campaign::Maintenance::default()).unwrap();
+	assert_eq!(
+		text(&f, "SELECT fresh_reason FROM review_campaigns WHERE campaign_id=2").as_deref(),
+		Some("requested")
+	);
+	assert_eq!(
+		scalar(&f, "SELECT COUNT(*) FROM review_generations g JOIN review_campaigns c ON c.generation_id=g.generation_id WHERE c.campaign_id=2 AND g.state='building' AND g.predecessor_generation_id IS NOT NULL"),
+		1,
+		"a pinned fresh follow-up builds a fresh successor of the same commit"
+	);
+}
+
+#[tokio::test]
+async fn a_follow_up_due_for_a_fresh_review_is_prepared_as_a_successor() {
+	let f = memory(ReviewPolicy::default());
+	assert!(matches!(
+		request(
+			&f,
+			loupe_storage::campaigns::Trigger::Manual,
+			None,
+			campaign::KindHint::Incremental,
+			false
+		),
+		campaign::Opened::Coalesced { campaign_id: 1 }
+	));
+	reviewed_bootstrap(&f).await;
+	f.offline
+		.external_corruption(|conn| {
+			conn.execute("UPDATE registered_repos SET last_fresh_review_at=0 WHERE id=1", [])?;
+			Ok(())
+		})
+		.unwrap();
+	campaign::tick(&f.state.db, now(), &mut campaign::Maintenance::default()).unwrap();
+	assert_eq!(
+		text(&f, "SELECT fresh_reason FROM review_campaigns WHERE campaign_id=2").as_deref(),
+		Some("interval")
+	);
+	let follow_up = phase(&f, 1, "review:survey:v1").await;
+	let pinned = pin(&f, 1, &follow_up).await;
+	assert_eq!(pinned["outcome"], "prepared", "{pinned}");
+	assert_eq!(pinned["successor"]["mode"], "upload", "a fresh review of the same commit");
 }

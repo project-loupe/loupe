@@ -40,7 +40,6 @@ pub struct Generation {
 	pub inventory_digest: Option<Vec<u8>>,
 	pub coverage: Coverage,
 	pub corroboration: Corroboration,
-	pub pending_follow_up: Option<BoundedJson<Payload, Db>>,
 	pub created_at: i64,
 	pub activated_at: Option<i64>,
 	pub retired_at: Option<i64>,
@@ -70,9 +69,9 @@ impl CoverageRollup {
 	}
 }
 
-const COLUMNS: &str = "generation_id,repo_id,predecessor_generation_id,generation_commit_sha,state,workflow_contract_version,profile_version,generated_profile,inventory_digest,coverage,corroboration_state,pending_follow_up,created_at,activated_at,retired_at,retired_reason,generated_profile_source,carry_basis,predecessor_ancestry,profile_created_at";
+const COLUMNS: &str = "generation_id,repo_id,predecessor_generation_id,generation_commit_sha,state,workflow_contract_version,profile_version,generated_profile,inventory_digest,coverage,corroboration_state,created_at,activated_at,retired_at,retired_reason,generated_profile_source,carry_basis,predecessor_ancestry,profile_created_at";
 fn row(r: &Row<'_>) -> rusqlite::Result<Generation> {
-	crate::ingress::require_known_source(r, 16)?;
+	crate::ingress::require_known_source(r, 15)?;
 	Ok(Generation {
 		generation_id: r.get(0)?,
 		repo_id: r.get(1)?,
@@ -85,14 +84,13 @@ fn row(r: &Row<'_>) -> rusqlite::Result<Generation> {
 		inventory_digest: r.get(8)?,
 		coverage: parsed(r, 9)?,
 		corroboration: parsed(r, 10)?,
-		pending_follow_up: crate::ingress::optional_db_payload(r, 11)?,
-		created_at: r.get(12)?,
-		activated_at: r.get(13)?,
-		retired_at: r.get(14)?,
-		retired_reason: crate::ingress::optional_reason(r, 15)?,
-		carry_basis: optional(r, 17)?,
-		predecessor_ancestry: optional(r, 18)?,
-		profile_created_at: r.get(19)?,
+		created_at: r.get(11)?,
+		activated_at: r.get(12)?,
+		retired_at: r.get(13)?,
+		retired_reason: crate::ingress::optional_reason(r, 14)?,
+		carry_basis: optional(r, 16)?,
+		predecessor_ancestry: optional(r, 17)?,
+		profile_created_at: r.get(18)?,
 	})
 }
 
@@ -350,18 +348,4 @@ pub(crate) fn coverage_rollup_raw(tx: &Connection, repo: i64, id: i64) -> Result
 		tx.query_row("SELECT COUNT(*) FROM generation_inventory WHERE generation_id=?1 AND EXISTS(SELECT 1 FROM review_generations g WHERE g.generation_id=generation_inventory.generation_id AND g.repo_id=?2) AND disposition='unresolved'",params![id,repo],|r|r.get(0))?
 	};
 	Ok(CoverageRollup { ready, missing_results, needs_follow_up, unresolved_inventory })
-}
-pub fn set_pending_follow_up<S: Source>(
-	scope: &crate::scope::RepoScope<'_>, id: i64, follow_up: &BoundedJson<Payload, S>,
-) -> Result<()> {
-	scope.require_operator()?;
-	let tx = scope.conn;
-	changed(tx.execute("UPDATE review_generations SET pending_follow_up=?2 WHERE generation_id=?1 AND repo_id=?3 AND state IN ('building','active')",params![id,follow_up.expose(),scope.repo_id])?,Conflict::GenerationState)
-}
-pub(crate) fn coalesce_follow_up<S: Source>(
-	scope: &crate::scope::RepoScope<'_>, id: i64, follow_up: &loupe_core::PendingFollowUp<'_, S>,
-) -> Result<()> {
-	scope.require_operator()?;
-	let tx = scope.conn;
-	changed(tx.execute("UPDATE review_generations SET pending_follow_up=?2 WHERE generation_id=?1 AND repo_id=?3 AND state IN ('building','active')", params![id,follow_up.canonical(),scope.repo_id])?, Conflict::GenerationState)
 }

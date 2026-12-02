@@ -1,5 +1,5 @@
 //! Payload-policy checks for mixed-source and host-authored campaign documents.
-use loupe_core::{FollowUpTrigger, PendingFollowUp, ReviewIntent};
+use loupe_core::{FollowUpRef, FollowUpTrigger, PendingFollowUp, ReviewIntent};
 
 use super::*;
 use crate::test_support::{config_text, db_json, json};
@@ -24,15 +24,16 @@ fn closed_numeric_policy_matches_the_prior_payload_bytes_and_digest() {
 
 fn prior_composition(previous: &serde_json::Value, requested: &str, at: i64) -> String {
 	let hint = if previous["kind_hint"] == "full_review" { "full_review" } else { "incremental" };
+	let fresh = previous["fresh"] == true;
 	let mut history = previous["triggers"].as_array().cloned().unwrap_or_default();
-	history.push(
-		serde_json::json!({"trigger":"operator","ref":requested,"at":at,"kind_hint":"incremental"}),
-	);
+	history.push(serde_json::json!({"trigger":"operator","ref":requested,"ref_kind":"branch",
+		"at":at,"kind_hint":"incremental","fresh":false}));
 	if history.len() > 16 {
 		history.drain(..history.len() - 16);
 	}
-	serde_json::json!({"version":1,"triggers":history,"newest_ref":requested,"kind_hint":hint})
-		.to_string()
+	serde_json::json!({"version":2,"triggers":history,"newest_ref":requested,
+		"newest_ref_kind":"branch","newest_trigger":"operator","kind_hint":hint,"fresh":fresh})
+	.to_string()
 }
 
 #[test]
@@ -43,6 +44,7 @@ fn mixed_follow_up_retains_unknown_entries_order_intent_and_semantic_policy() {
 		serde_json::json!({"triggers":[null,17,"old",[true],{"future":"e\u{301}"}],"kind_hint":"full_review"}),
 		serde_json::json!({"triggers": (0..20).collect::<Vec<_>>(), "kind_hint":"full_review"}),
 		serde_json::json!({"triggers":false,"future":42}),
+		serde_json::json!({"triggers":[],"fresh":true,"unsupported_review":{"reason":"old"}}),
 	] {
 		let previous = db_json::<Payload>(&previous.to_string()).unwrap();
 		let prior: serde_json::Value = serde_json::from_str(previous.expose()).unwrap();
@@ -50,8 +52,10 @@ fn mixed_follow_up_retains_unknown_entries_order_intent_and_semantic_policy() {
 		let actual = PendingFollowUp::new(
 			Some(&previous),
 			&requested,
+			FollowUpRef::Branch,
 			FollowUpTrigger::Operator,
 			ReviewIntent::Incremental,
+			false,
 			73,
 		)
 		.unwrap();
@@ -80,8 +84,10 @@ fn mixed_follow_up_uses_the_existing_payload_cap_and_normalization_limits() {
 		let actual = PendingFollowUp::new(
 			None,
 			&requested,
+			FollowUpRef::Branch,
 			FollowUpTrigger::Operator,
 			ReviewIntent::Incremental,
+			false,
 			0,
 		);
 		match (expected, actual) {

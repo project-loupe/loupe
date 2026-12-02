@@ -349,6 +349,14 @@ pub fn finish<S: Source>(
 	finish_with_reason(scope, id, summary, reason.expose(), now)
 }
 
+/// A follow-up campaign whose first survey found nothing to do at its pin.
+pub(crate) fn finish_nothing_to_do_raw(
+	tx: &Connection, repo: i64, id: i64, now: i64,
+) -> Result<()> {
+	let summary = summarize_raw(tx, repo, id)?;
+	changed(tx.execute("UPDATE review_campaigns SET state='finished',terminal_reason='nothing_to_do',coverage_at_finish=?2,terminal_counts=?3,finished_at=?4 WHERE campaign_id=?1 AND repo_id=?5 AND state='active'",params![id,summary.coverage.as_str(),summary.counts.expose(),now,repo])?,Conflict::CampaignState)
+}
+
 /// Scheduler outcomes are closed host facts, not attributed input text.
 // debug-ok: completion reasons are closed host scheduling outcomes.
 #[derive(Debug, Clone, Copy)]

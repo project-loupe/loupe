@@ -117,7 +117,7 @@ fn campaign_creation_freezes_v2_and_charges_only_preparation_once() {
 					&ReviewPolicy::default(),
 					1
 				)?,
-				Opened::Pending { campaign_id: campaign }
+				Opened::Coalesced { campaign_id: campaign }
 			);
 			assert_eq!(
 				tx.query_row("SELECT COUNT(*) FROM jobs WHERE campaign_id=?1", [campaign], |r| {
