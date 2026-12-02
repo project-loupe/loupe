@@ -725,6 +725,13 @@ async fn carried_successor(f: &Fixture) -> i64 {
 	.await;
 	post(f, 0, &survey, "finalize-survey", terminal_survey()).await;
 	campaign::tick(&f.state.db, now(), &mut maintenance).unwrap();
+	prepare_changed_successor(f).await;
+	unit
+}
+
+/// Opens the next campaign and prepares its successor, in which `z.rs`
+/// changed; the successor is carried and active afterwards.
+async fn prepare_changed_successor(f: &Fixture) {
 	open_next(f);
 	let preparation = phase(f, 1, "review:survey:v1").await;
 	let pinned = post(
@@ -758,7 +765,6 @@ async fn carried_successor(f: &Fixture) -> i64 {
 	.await;
 	let sealed = post(f, 1, &preparation, "seal-inventory", json!({"protocol_version":4})).await;
 	assert_eq!(sealed["outcome"]["kind"], "successor_prepared", "{sealed}");
-	unit
 }
 
 #[tokio::test]
@@ -955,4 +961,161 @@ async fn a_campaign_that_ends_before_classification_reviews_the_unit_again() {
 		scalar(&f, &format!("SELECT COUNT(*) FROM review_units WHERE review_unit_id={unit} AND defer_reason='requires_successor'")),
 		0
 	);
+}
+
+/// A finding promoted in the bootstrap campaign whose verification is then
+/// blocked for `reason`; the bootstrap campaign has finished.
+async fn blocked_verification(f: &Fixture, reason: &str) -> i64 {
+	let survey = bootstrap(f).await;
+	let unit = unit(f, &survey, "boundary").await;
+	let lead = lead(f, &survey, "allocator", true, Some(unit)).await;
+	post(f, 0, &survey, "review-unit-results", result("source", unit, 0, &[lead])).await;
+	post(
+		f,
+		0,
+		&survey,
+		"inventory-dispositions",
+		json!({"protocol_version":4,
+		"client_inventory_disposition_key":"map","source_path":"z.rs","expected_revision":0,
+		"disposition":"mapped","mappings":[{"review_unit_id":unit,"assignment_epoch":0}]}),
+	)
+	.await;
+	let drilldown = phase(f, 1, "review:drilldown:v1").await;
+	pin(f, 1, &drilldown).await;
+	post(f, 0, &survey, "finalize-survey", terminal_survey()).await;
+	let promoted = post(f, 1, &drilldown, "finalize-drilldown", promotion()).await;
+	let finding = promoted["receipt"]["summary"]["promoted_finding_id"].as_i64().unwrap();
+	f.offline
+		.external_corruption(|conn| {
+			conn.execute(
+				"UPDATE finding_verification_intents SET state='blocked',block_reason=?1 WHERE finding_id=?2",
+				rusqlite::params![reason, finding],
+			)?;
+			Ok(())
+		})
+		.unwrap();
+	campaign::tick(&f.state.db, now(), &mut campaign::Maintenance::default()).unwrap();
+	assert_eq!(scalar(f, "SELECT COUNT(*) FROM review_campaigns WHERE state='active'"), 0);
+	finding
+}
+
+#[tokio::test]
+async fn a_carried_lead_waits_for_its_predecessor_drilldown_and_then_runs() {
+	let f = memory(ReviewPolicy { carry_change_limit_percent: 100, ..ReviewPolicy::default() });
+	let survey = bootstrap(&f).await;
+	let unit = unit(&f, &survey, "boundary").await;
+	let former = lead(&f, &survey, "allocator", true, Some(unit)).await;
+	post(&f, 0, &survey, "review-unit-results", result("source", unit, 0, &[former])).await;
+	post(
+		&f,
+		0,
+		&survey,
+		"inventory-dispositions",
+		json!({"protocol_version":4,
+		"client_inventory_disposition_key":"map","source_path":"z.rs","expected_revision":0,
+		"disposition":"mapped","mappings":[{"review_unit_id":unit,"assignment_epoch":0}]}),
+	)
+	.await;
+	let drilldown = phase(&f, 2, "review:drilldown:v1").await;
+	pin(&f, 2, &drilldown).await;
+	post(&f, 0, &survey, "finalize-survey", terminal_survey()).await;
+	common::with_repo(&f.state.db, 1, |scope| {
+		campaign::cancel(scope, 1, &common::marked::operator::text("operator stop"), now())
+	})
+	.unwrap();
+	campaign::tick(&f.state.db, now(), &mut campaign::Maintenance::default()).unwrap();
+	prepare_changed_successor(&f).await;
+	let carried =
+		scalar(&f, &format!("SELECT lead_id FROM leads WHERE carried_from_lead_id={former}"));
+	assert_eq!(
+		scalar(&f, &format!("SELECT COUNT(*) FROM lead_drilldown_intents WHERE lead_id={carried} AND state='pending'")),
+		1,
+		"the carried lead keeps its drilldown"
+	);
+	assert!(
+		claim(&f, 0, &[], &["review:drilldown:v1"]).await.is_none(),
+		"a lead is not drilled down while its predecessor's drilldown runs"
+	);
+	let (status, _) = call(
+		&f,
+		2,
+		&format!("/v1/jobs/{}/finalize-drilldown", drilldown.job_id),
+		Some(drilldown.job_capability.expose_secret()),
+		promotion(),
+	)
+	.await;
+	assert_eq!(
+		status,
+		StatusCode::FORBIDDEN,
+		"a drilldown whose campaign has ended cannot seal an outcome for the carried lead"
+	);
+	f.offline
+		.external_corruption(|conn| {
+			conn.execute(
+				"UPDATE jobs SET state='failed',finished_at=1,lease_expires_at=NULL WHERE id=?1",
+				[drilldown.job_id],
+			)?;
+			Ok(())
+		})
+		.unwrap();
+	let next = claim(&f, 0, &[], &["review:drilldown:v1"]).await.expect("drilldown resumes");
+	assert_eq!(next.payload["lead"]["lead_id"], carried, "{}", next.payload);
+}
+
+#[tokio::test]
+async fn blocked_verification_is_admitted_first_in_the_successor_campaign_and_seals() {
+	for reason in ["requires_successor", "campaign_budget"] {
+		let f = memory(ReviewPolicy { carry_change_limit_percent: 100, ..ReviewPolicy::default() });
+		let finding = blocked_verification(&f, reason).await;
+		prepare_changed_successor(&f).await;
+		let next = scalar(&f, "SELECT generation_id FROM review_generations WHERE state='active'");
+		assert_eq!(
+			scalar(&f, &format!("SELECT COUNT(*) FROM finding_verification_intents WHERE finding_id={finding} AND state='pending' AND generation_id={next} AND admission_campaign_id=2")),
+			1,
+			"{reason}: rebound to the successor and its campaign"
+		);
+		let verify = claim(&f, 2, &[], &["review:survey:v1", "review:verify:v1"])
+			.await
+			.expect("work is admitted");
+		assert_eq!(
+			verify.payload["kind"], "review_verify",
+			"{reason}: verification comes before the successor's survey work"
+		);
+		post(
+			&f,
+			2,
+			&verify,
+			"pin-target",
+			json!({"protocol_version":4,"commit_sha":NEXT,"baseline_ancestry":"none"}),
+		)
+		.await;
+		let mut independent = evidence();
+		independent["l2_argument"]["reachable_path"] =
+			json!("Independent tracing confirms the remote caller reaches allocation");
+		let mut input = json!({"protocol_version":4,"payload":{"version":1,"verdict":"verified",
+			"established_rung":"L2","e2e_applicability":"not_applicable","e2e_rationale":"Source-only review",
+			"evidence":independent,"notes":"Independent verifier"}});
+		let (status, refused) = call(
+			&f,
+			2,
+			&format!("/v1/jobs/{}/finalize-verification", verify.job_id),
+			Some(verify.job_capability.expose_secret()),
+			input.clone(),
+		)
+		.await;
+		assert_eq!(
+			(status, refused["error"]["code"].clone()),
+			(StatusCode::CONFLICT, json!("revalidation_required")),
+			"{reason}: the finding was reviewed at the predecessor's commit"
+		);
+		input["payload"]["revalidation"] = json!({"current_source_refs":[{"path":"z.rs"}],
+			"rationale":"Re-read the allocation on the successor commit"});
+		let verified = post(&f, 2, &verify, "finalize-verification", input).await;
+		assert_eq!(verified["receipt"]["summary"]["finding_id"], finding, "{reason}");
+		assert_eq!(verified["receipt"]["summary"]["finding_state"], "confirmed", "{reason}");
+		assert_eq!(
+			scalar(&f, &format!("SELECT COUNT(*) FROM finding_verification_intents WHERE finding_id={finding} AND state='complete'")),
+			1
+		);
+	}
 }
