@@ -190,6 +190,8 @@ fn split_refs<const MAX: usize>(
 
 /// The generations and work a carry joins.
 pub(crate) struct Context<'a> {
+	pub repo: i64,
+	pub campaign: i64,
 	pub predecessor: i64,
 	pub predecessor_commit: &'a str,
 	pub successor: i64,
@@ -384,6 +386,129 @@ pub(crate) fn retire_unit_raw(tx: &Connection, repo: i64, unit: i64) -> Result<(
 		[generation],
 	)?;
 	Ok(())
+}
+
+// debug-ok: counts only.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct LeadCounts {
+	pub carried: u64,
+	pub revalidate: u64,
+	pub stale: u64,
+	pub intents: u64,
+}
+
+/// Re-creates every open or deferred lead of the predecessor at the
+/// successor's commit, with its origin recorded and its refs as they stand
+/// in the successor. A lead none of whose refs remain is closed stale; one
+/// that lost or moved a ref, has no readable refs, or whose unit is
+/// touched needs revalidation. Each lead's unfinished drilldown intent
+/// becomes a first handoff in the campaign: pending, unless it waits on
+/// proof infrastructure or an external dependency. The successor's profile
+/// must already be in place.
+pub(crate) fn carry_leads_raw<S: Source>(
+	tx: &Connection, ctx: &Context<'_>, plans: &[UnitPlan<'_>], ids: &HashMap<i64, i64>,
+	diff: &InventoryDiff<S>,
+) -> Result<LeadCounts> {
+	let classes: HashMap<i64, CarryClass> = plans.iter().map(|p| (p.id, p.class)).collect();
+	let leads = tx
+		.prepare("SELECT lead_id,review_unit_id,carry_base_commit_sha IS NOT NULL FROM leads WHERE generation_id=?1 AND status IN('open','deferred') ORDER BY lead_id")?
+		.query_map([ctx.predecessor], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Option<i64>>(1)?, r.get::<_, bool>(2)?)))?
+		.collect::<rusqlite::Result<Vec<_>>>()?;
+	let mut listed = tx.prepare("SELECT EXISTS(SELECT 1 FROM generation_inventory WHERE generation_id=?1 AND source_path=?2 AND manifest_position IS NOT NULL)")?;
+	let mut insert = tx.prepare("INSERT INTO leads(generation_id,review_unit_id,status,disposition,defer_reason,retry_condition,priority_band,priority_proposal,identity_family,identity_anchor,identity_instance_key,identity_fingerprint,anchored_payload,anchored_digest,commit_sha,needs_revalidation,carry_depth,created_by_job_id,created_at,closed_at,source,carried_from_lead_id,original_created_at,origin_review_unit_id,carry_base_commit_sha,carried_source_refs)
+		SELECT ?1,?2,CASE WHEN ?3 THEN 'closed' ELSE status END,CASE WHEN ?3 THEN 'stale' END,defer_reason,retry_condition,priority_band,priority_proposal,identity_family,identity_anchor,identity_instance_key,identity_fingerprint,anchored_payload,anchored_digest,?4,MAX(needs_revalidation,?5),carry_depth+1,?6,?7,CASE WHEN ?3 THEN ?7 END,'agent',lead_id,COALESCE(original_created_at,created_at),
+		 CASE WHEN carry_base_commit_sha IS NULL THEN review_unit_id ELSE origin_review_unit_id END,?8,?9
+		FROM leads WHERE lead_id=?10 AND generation_id=?11")?;
+	let mut intent = tx.prepare("INSERT INTO lead_drilldown_intents(lead_id,repo_id,generation_id,originating_job_id,originating_campaign_id,admission_campaign_id,source_commit_sha,profile_version,profile_digest,intent_revision,intent_kind,logical_sequence,state,block_reason,accepted_band,accepted_score,priority_policy_version,created_at,updated_at)
+		SELECT ?1,i.repo_id,g.generation_id,?2,?3,?3,g.generation_commit_sha,g.profile_version,g.generated_profile_digest,1,'initial_handoff',0,
+		 CASE WHEN i.block_reason IN('awaiting_proof_infrastructure','external_dependency') THEN 'blocked' ELSE 'pending' END,
+		 CASE WHEN i.block_reason IN('awaiting_proof_infrastructure','external_dependency') THEN i.block_reason END,
+		 i.accepted_band,i.accepted_score,1,?4,?4
+		FROM lead_drilldown_intents i JOIN review_generations g ON g.generation_id=?5 AND g.repo_id=i.repo_id
+		WHERE i.lead_id=?6 AND i.repo_id=?7 AND i.state<>'complete'")?;
+	let mut counts = LeadCounts::default();
+	for (lead, unit, carried) in leads {
+		let refs: Option<UnitRefs<Agent>> = if carried {
+			tx.query_row("SELECT carried_source_refs FROM leads WHERE lead_id=?1", [lead], |r| {
+				crate::ingress::optional_unit_refs(r, 0)
+			})?
+		} else {
+			match crate::leads::get_evidence_raw(tx, ctx.repo, lead)? {
+				crate::StoredEvidence::Recorded(value) => {
+					Some(SourceRefs::from_refs(value.source_refs.clone())?)
+				},
+				_ => None,
+			}
+		};
+		let (current, stale, revalidate) = match &refs {
+			Some(refs) => {
+				let paths = refs
+					.as_slice()
+					.iter()
+					.map(|r| {
+						Ok(RefPath {
+							path: r.path.expose(),
+							listed: listed
+								.query_row(params![ctx.predecessor, r.path.expose()], |row| {
+									row.get(0)
+								})?,
+						})
+					})
+					.collect::<Result<Vec<_>>>()?;
+				let plan = RefsPlan::new(&paths, diff);
+				let (current, removed) = split_refs(refs, &plan)?;
+				let stale = !paths.is_empty() && plan.surviving().next().is_none();
+				(Some(current), stale, removed.is_some() || plan.moves().next().is_some())
+			},
+			None => (None, false, true),
+		};
+		let touched =
+			unit.and_then(|u| classes.get(&u)).is_some_and(|c| *c != CarryClass::Untouched);
+		let revalidate = revalidate || touched;
+		if insert.execute(params![
+			ctx.successor,
+			unit.and_then(|u| ids.get(&u)),
+			stale,
+			ctx.successor_commit,
+			revalidate,
+			ctx.job,
+			ctx.now,
+			ctx.predecessor_commit,
+			current,
+			lead,
+			ctx.predecessor
+		])? != 1
+		{
+			return Err(Error::Conflict(Conflict::LeadState));
+		}
+		let id = tx.last_insert_rowid();
+		counts.carried += 1;
+		if stale {
+			counts.stale += 1;
+			continue;
+		}
+		counts.revalidate += u64::from(revalidate);
+		if intent.execute(params![
+			id,
+			ctx.job,
+			ctx.campaign,
+			ctx.now,
+			ctx.successor,
+			lead,
+			ctx.repo
+		])? == 1
+		{
+			counts.intents += 1;
+			tx.execute(
+				"UPDATE leads SET status=CASE i.state WHEN 'pending' THEN 'open' ELSE 'deferred' END,
+				 defer_reason=CASE i.state WHEN 'pending' THEN NULL ELSE COALESCE(leads.defer_reason,i.block_reason) END,
+				 retry_condition=CASE i.state WHEN 'pending' THEN NULL ELSE leads.retry_condition END
+				 FROM lead_drilldown_intents i WHERE i.lead_id=leads.lead_id AND leads.lead_id=?1",
+				[id],
+			)?;
+		}
+	}
+	Ok(counts)
 }
 
 #[cfg(test)]

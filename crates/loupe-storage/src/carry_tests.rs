@@ -41,6 +41,8 @@ pub(crate) fn covered(conn: &Connection, unit: i64) -> bool {
 }
 pub(crate) fn context() -> Context<'static> {
 	Context {
+		repo: 1,
+		campaign: 3,
 		predecessor: 11,
 		predecessor_commit: OLD,
 		successor: 12,
@@ -165,6 +167,98 @@ fn inventory_dispositions_and_mappings_follow_unchanged_and_moved_entries() {
 			assert_eq!(state("new.rs"), ("unresolved".into(), None, vec![]));
 			assert_eq!(state("a.rs"), ("mapped".into(), None, vec![ids[&31]]));
 			crate::inventory::validate_stored_rows(conn)?;
+			Ok(())
+		})
+		.unwrap();
+}
+
+/// A lead of generation 11 for `unit` naming `refs`, with a drilldown
+/// intent in `state` blocked for `block`, if any.
+pub(crate) fn lead(
+	conn: &Connection, key: &str, unit: Option<i64>, refs: &[&str],
+	intent: Option<(&str, Option<&str>)>,
+) -> i64 {
+	let refs: Vec<_> = refs.iter().map(|path| serde_json::json!({"path": path})).collect();
+	let mut value = serde_json::json!({
+		"format":"loupe.lead_evidence","version":1,"identity_family":"family",
+		"identity_anchor":"anchor","identity_instance_key":key,"hypothesis":"bypass",
+		"source_refs":refs,"next_proof_step":"trace","counterevidence":"guard","proof_gaps":"entry"
+	});
+	if let Some(unit) = unit {
+		value["review_unit_id"] = unit.into();
+		value["assignment_epoch"] = 0.into();
+	}
+	let payload = crate::test_support::agent(&value.to_string(), |raw, mark| {
+		loupe_core::review_payload::LeadEvidenceV1::from_json(mark, raw)
+	})
+	.unwrap();
+	let crate::leads::Submitted::Created(id) = crate::leads::submit_evidence_raw(
+		conn,
+		1,
+		&crate::leads::NewLeadEvidence {
+			generation_id: 11,
+			created_by_job: 101,
+			commit_sha: &crate::test_support::db_text(OLD).unwrap(),
+			priority: crate::review_units::Priority::Normal,
+			payload: &payload,
+		},
+		0,
+	)
+	.unwrap() else {
+		panic!("a new lead")
+	};
+	if let Some((state, block)) = intent {
+		conn.execute("INSERT INTO lead_drilldown_intents(lead_id,repo_id,generation_id,originating_job_id,originating_campaign_id,admission_campaign_id,source_commit_sha,profile_version,profile_digest,intent_revision,intent_kind,logical_sequence,state,block_reason,accepted_band,accepted_score,priority_policy_version,created_at,updated_at) SELECT ?1,1,11,101,1,1,?2,3,generated_profile_digest,2,'initial_handoff',0,?3,?4,'high',7,1,0,0 FROM review_generations WHERE generation_id=11",params![id,OLD,state,block]).unwrap();
+		if state == "blocked" {
+			conn.execute(
+				"UPDATE leads SET status='deferred',defer_reason='waiting' WHERE lead_id=?1",
+				[id],
+			)
+			.unwrap();
+		}
+	}
+	id
+}
+
+#[test]
+fn leads_and_their_drilldown_intents_are_carried_flagged_or_closed() {
+	scenario()
+		.with_conn(|conn| {
+			let kept = lead(conn, "kept", Some(31), &["a.rs"], Some(("pending", None)));
+			let moved = lead(conn, "moved", Some(33), &["old.rs"], None);
+			let gone = lead(conn, "gone", None, &["gone.rs"], Some(("pending", None)));
+			let waiting = lead(conn, "waiting", Some(32), &["a.rs"], Some(("blocked", Some("awaiting_proof_infrastructure"))));
+			let next = lead(conn, "next", None, &["a.rs", "gone.rs"], Some(("blocked", Some("requires_successor"))));
+			conn.execute("UPDATE leads SET status='closed',disposition='rejected' WHERE lead_id=?1", [lead(conn, "closed", None, &["a.rs"], None)])?;
+			let ids = carried_units(conn);
+			let counts = carry_leads_raw(conn, &context(), &crate::carry::PlanInputs::load_raw(conn, 1, 11)?.plan(&diff(conn)), &ids, &diff(conn))?;
+			assert_eq!(counts, LeadCounts { carried: 5, revalidate: 3, stale: 1, intents: 3 });
+			let successor = |former: i64| -> (i64, Option<i64>, String, Option<String>, bool, Option<i64>) {
+				conn.query_row("SELECT lead_id,review_unit_id,status,disposition,needs_revalidation,origin_review_unit_id FROM leads WHERE generation_id=12 AND carried_from_lead_id=?1",[former],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?))).unwrap()
+			};
+			let (id, unit, status, _, revalidate, origin) = successor(kept);
+			assert_eq!((unit, status.as_str(), revalidate, origin), (Some(ids[&31]), "open", false, Some(31)));
+			let intent = crate::review_intents::get_subject_raw(conn, 1, crate::review_intents::Subject::Lead(id))?.unwrap();
+			assert_eq!((intent.revision, intent.state, intent.kind, intent.generation_id), (1, crate::review_intents::State::Pending, crate::review_intents::IntentKind::InitialHandoff, Some(12)));
+			assert_eq!((intent.originating_job_id, intent.admission_campaign_id, intent.profile_version), (103, 3, 3));
+			assert!(matches!(crate::leads::get_evidence_raw(conn, 1, id)?, crate::StoredEvidence::Recorded(value) if value.review_unit_id == Some(31)), "the verbatim payload reads against its origin");
+			let (_, _, status, _, revalidate, _) = successor(moved);
+			assert_eq!((status.as_str(), revalidate), ("open", true));
+			let (id, _, status, disposition, _, _) = successor(gone);
+			assert_eq!((status.as_str(), disposition.as_deref()), ("closed", Some("stale")));
+			assert!(crate::review_intents::get_subject_raw(conn, 1, crate::review_intents::Subject::Lead(id))?.is_none());
+			let (id, _, status, _, revalidate, _) = successor(waiting);
+			assert_eq!((status.as_str(), revalidate), ("deferred", true));
+			let intent = crate::review_intents::get_subject_raw(conn, 1, crate::review_intents::Subject::Lead(id))?.unwrap();
+			assert_eq!((intent.state, intent.block_reason), (crate::review_intents::State::Blocked, Some(crate::review_intents::BlockReason::AwaitingProofInfrastructure)));
+			let (id, _, status, _, revalidate, _) = successor(next);
+			assert_eq!((status.as_str(), revalidate), ("open", true));
+			let intent = crate::review_intents::get_subject_raw(conn, 1, crate::review_intents::Subject::Lead(id))?.unwrap();
+			assert_eq!((intent.state, intent.block_reason), (crate::review_intents::State::Pending, None));
+			let refs: String = conn.query_row("SELECT carried_source_refs FROM leads WHERE lead_id=?1",[id],|r|r.get(0))?;
+			let refs: Vec<serde_json::Value> = serde_json::from_str(&refs).unwrap();
+			assert_eq!(refs.iter().map(|r| r["path"].as_str().unwrap()).collect::<Vec<_>>(), ["a.rs"]);
+			crate::leads::validate_stored_rows(conn)?;
 			Ok(())
 		})
 		.unwrap();
