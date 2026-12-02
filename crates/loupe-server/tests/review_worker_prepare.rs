@@ -233,6 +233,7 @@ fn ready(preparation: Result<Preparation, PrepareError>) -> Box<PreparedSurvey> 
 	match preparation.unwrap() {
 		Preparation::Ready(prepared) => prepared,
 		Preparation::Deferred => panic!("deferred"),
+		Preparation::SuccessorPrepared => panic!("successor prepared"),
 	}
 }
 

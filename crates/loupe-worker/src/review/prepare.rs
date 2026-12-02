@@ -10,7 +10,7 @@ use loupe_core::security_event::Operation;
 use loupe_core::RepoSpec;
 use loupe_proto::review_api::{
 	BaselineAncestry, ManifestProgress, PhaseLimitsResponse, PinTargetRequest, PinTargetResponse,
-	ReviewErrorCode, ReviewProtocol, SealOutcome,
+	ReviewErrorCode, ReviewProtocol, SealOutcome, SuccessorMode,
 };
 use loupe_proto::review_lease::{
 	AssignedReviewFinding, AssignedReviewLead, BootstrapTarget, FrozenReviewProfile,
@@ -37,7 +37,7 @@ pub enum PrepareError {
 	#[error("lease is not a survey this worker runs")]
 	UnsupportedLease,
 	/// A lease on one subject of a sealed generation carried another payload,
-	/// or its pin was deferred.
+	/// or a pin or seal outcome does not fit the lease.
 	#[error("unexpected lease payload or pin outcome")]
 	UnexpectedSubject,
 	#[error("hard deadline reached")]
@@ -128,6 +128,9 @@ pub enum Preparation {
 	/// The server deferred the pin and already ended the job: there is
 	/// nothing to complete.
 	Deferred,
+	/// The seal carried a successor forward and the server ended the job
+	/// with its receipt: there is nothing to complete.
+	SuccessorPrepared,
 }
 
 /// Prepare one survey attempt for `env`. Corroboration surveys and leases
@@ -187,18 +190,49 @@ pub async fn prepare(
 	};
 	let observe =
 		if recipe == SurveyRecipe::Bootstrap { Observe::Inventory } else { Observe::Commit };
-	let Pinned { worktree, commit, inventory, response } =
+	let Pinned { worktree, bare, commit, inventory, response } =
 		checkout_and_pin(runner, &job, source, observe, security, cancel).await?;
-	let (generation, profile, assignments) = match response {
-		PinTargetResponse::Prepared { generation, profile, assignments, .. } => {
-			(generation, profile, assignments)
+	let (generation, profile, mut assignments, successor) = match response {
+		PinTargetResponse::Prepared { generation, profile, assignments, successor, .. } => {
+			(generation, profile, assignments, successor.map(|successor| successor.mode))
 		},
 		PinTargetResponse::Deferred { .. } => return Ok(Preparation::Deferred),
 	};
 
 	let client = runner.client();
-	if let Some(inventory) = &inventory {
-		upload(client, &job, security, inventory, cancel).await?;
+	let mut recipe = recipe;
+	match (recipe, successor) {
+		(_, None) => {
+			if let Some(inventory) = &inventory {
+				let outcome =
+					upload(client, &job, security, inventory, Seal::UnlessSealed, cancel).await?;
+				if !matches!(outcome, SealOutcome::Sealed {}) {
+					return Err(PrepareError::UnexpectedSubject);
+				}
+			}
+		},
+		(SurveyRecipe::ResolveTarget, Some(SuccessorMode::Upload)) => {
+			let sha = commit.expose().to_owned();
+			let inventory =
+				tokio::task::spawn_blocking(move || observe_commit(&bare, &sha, InventoryDecoder))
+					.await
+					.map_err(|_| PrepareError::Internal)??;
+			if inventory.commit() != &commit {
+				return Err(PrepareError::CheckoutConflict);
+			}
+			match upload(client, &job, security, &inventory, Seal::Always, cancel).await? {
+				SealOutcome::SuccessorPrepared { .. } => return Ok(Preparation::SuccessorPrepared),
+				SealOutcome::ContinueBootstrap {} => recipe = SurveyRecipe::Bootstrap,
+				SealOutcome::Sealed {} => return Err(PrepareError::UnexpectedSubject),
+			}
+		},
+		(SurveyRecipe::ResolveTarget, Some(SuccessorMode::ContinueBootstrap)) => {
+			recipe = SurveyRecipe::Bootstrap;
+		},
+		(_, Some(_)) => return Err(PrepareError::UnexpectedSubject),
+	}
+	if recipe == SurveyRecipe::Bootstrap {
+		assignments = None;
 	}
 	let profile = profile.or_else(|| match &context {
 		ReviewSurveyContext::Bootstrap {
@@ -377,6 +411,8 @@ pub(crate) enum Observe {
 /// A checkout the server accepted as the job's target.
 pub(crate) struct Pinned {
 	pub worktree: CheckedOutWorktree,
+	/// The bare clone the worktree pins, to observe the commit again.
+	pub bare: std::path::PathBuf,
 	pub commit: ReviewCommit<Repo>,
 	/// Present when [`Observe::Inventory`] was asked for.
 	pub inventory: Option<Inventory>,
@@ -421,9 +457,11 @@ pub(crate) async fn checkout_and_pin(
 	cancelled()?;
 	// Enumerated from the bare clone while this job still holds its pin.
 	let bare = cached.path().to_owned();
+	let observed = bare.clone();
 	let sha = revision.expose().to_owned();
 	let baseline = baseline.map(str::to_owned);
 	let (commit, inventory, baseline_ancestry) = tokio::task::spawn_blocking(move || {
+		let bare = observed;
 		let (commit, inventory) = match observe {
 			Observe::Inventory => {
 				let inventory = observe_commit(&bare, &sha, InventoryDecoder)?;
@@ -457,15 +495,25 @@ pub(crate) async fn checkout_and_pin(
 	{
 		return Err(PrepareError::CheckoutConflict);
 	}
-	Ok(Pinned { worktree, commit, inventory, response })
+	Ok(Pinned { worktree, bare, commit, inventory, response })
+}
+
+/// Whether an upload whose batch already reports the manifest sealed still
+/// calls seal, to learn the seal outcome.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Seal {
+	UnlessSealed,
+	Always,
 }
 
 /// Send chunk 0, continue from the server's received prefix, and seal.
 /// A byte-identical chunk inside the received range only reports progress.
+/// A batch that reports the manifest sealed skips the seal call under
+/// [`Seal::UnlessSealed`], which then reports `sealed`.
 async fn upload(
 	client: &ServerClient, job: &PhaseJob<'_>, security: &JobSecurity, inventory: &Inventory,
-	cancel: &CancellationToken,
-) -> Result<(), PrepareError> {
+	seal: Seal, cancel: &CancellationToken,
+) -> Result<SealOutcome<Server>, PrepareError> {
 	let ranges = inventory.chunks();
 	let mut next = 0;
 	loop {
@@ -479,7 +527,10 @@ async fn upload(
 				.await??;
 		check(&progress, inventory)?;
 		if progress.sealed {
-			return Ok(());
+			if seal == Seal::UnlessSealed {
+				return Ok(SealOutcome::Sealed {});
+			}
+			break;
 		}
 		if progress.received_entry_count == inventory.len() {
 			break;
@@ -498,11 +549,7 @@ async fn upload(
 	if !sealed.progress.sealed {
 		return Err(PrepareError::ManifestMismatch);
 	}
-	// Successor outcomes need a successor-aware preparation.
-	if !matches!(sealed.outcome, SealOutcome::Sealed {}) {
-		return Err(PrepareError::UnsupportedLease);
-	}
-	Ok(())
+	Ok(sealed.outcome)
 }
 
 fn check(progress: &ManifestProgress<Server>, inventory: &Inventory) -> Result<(), PrepareError> {
@@ -857,6 +904,132 @@ mod tests {
 		let seen = seen.lock().unwrap();
 		assert_eq!(seen[0].1["commit_sha"], json!(root));
 		assert_eq!(seen[0].1["baseline_ancestry"], json!("not_descendant"));
+	}
+
+	fn progress(inventory: &Inventory, received: u64, sealed: bool) -> serde_json::Value {
+		json!({"protocol_version":4,"expected_entry_count":inventory.len(),
+			"expected_digest":inventory.digest().expose(),"received_entry_count":received,
+			"received_canonical_bytes":0,"sealed":sealed})
+	}
+
+	fn sealed(inventory: &Inventory, outcome: serde_json::Value) -> String {
+		let mut body = progress(inventory, inventory.len(), true);
+		body["outcome"] = outcome;
+		body.to_string()
+	}
+
+	/// Prepare a resolve-target lease whose pin marks `tip` as a successor of
+	/// `root` in `mode`, against `replies` for the other routes.
+	async fn successor(
+		mode: &str, replies: impl FnOnce(&Inventory, &str) -> Vec<(&'static str, Vec<String>)>,
+	) -> (Result<Preparation, PrepareError>, Vec<(String, serde_json::Value)>) {
+		let (origin, url, [root, tip, _]) = history();
+		let inventory = crate::runner::observe_commit(
+			&origin.path().join("origin/.git"),
+			&tip,
+			InventoryDecoder,
+		)
+		.unwrap();
+		let marker = json!({"predecessor":{"generation_id":2,"commit_sha":root},"mode":mode});
+		let mut routes = vec![("/pin-target", vec![prepared_pin(&tip, marker)])];
+		routes.extend(replies(&inventory, &tip));
+		let (base, seen) = scripted(routes).await;
+		let cache = tempfile::tempdir().unwrap();
+		let runner = runner(base, cache.path());
+		let security = JobSecurity::new(Default::default(), vec![]).unwrap();
+		let lease = lease_from(resolve_target(Some(&root), None), i64::MAX / 2, &url);
+		let prepared = prepare(&runner, lease, &security, &CancellationToken::new()).await;
+		let seen =
+			seen.lock().unwrap().iter().map(|(line, body)| (line.clone(), body.clone())).collect();
+		(prepared, seen)
+	}
+
+	fn lines(seen: &[(String, serde_json::Value)]) -> Vec<&str> {
+		seen.iter().map(|(line, _)| line.as_str()).collect()
+	}
+
+	#[tokio::test]
+	async fn a_carried_successor_ends_at_seal_without_reading_limits() {
+		let (prepared, seen) = successor("upload", |inventory, tip| {
+			let outcome = json!({"kind":"successor_prepared",
+				"receipt":{"receipt_id":9,"commit_sha":tip}});
+			vec![
+				(
+					"/inventory-batches",
+					vec![progress(inventory, inventory.len(), false).to_string()],
+				),
+				("/seal-inventory", vec![sealed(inventory, outcome)]),
+				("/limits", vec![limits()]),
+			]
+		})
+		.await;
+		assert!(matches!(prepared, Ok(Preparation::SuccessorPrepared)), "{prepared:?}");
+		assert_eq!(
+			lines(&seen),
+			[
+				"post /v1/jobs/1/pin-target http/1.1",
+				"post /v1/jobs/1/inventory-batches http/1.1",
+				"post /v1/jobs/1/seal-inventory http/1.1"
+			]
+		);
+		assert_eq!(seen[1].1["start_position"], json!(0));
+	}
+
+	#[tokio::test]
+	async fn a_fresh_successor_seals_even_a_replayed_inventory_and_continues_as_bootstrap() {
+		let (prepared, seen) = successor("upload", |inventory, _| {
+			vec![
+				(
+					"/inventory-batches",
+					vec![progress(inventory, inventory.len(), true).to_string()],
+				),
+				("/seal-inventory", vec![sealed(inventory, json!({"kind":"continue_bootstrap"}))]),
+				("/limits", vec![limits()]),
+			]
+		})
+		.await;
+		let Ok(Preparation::Ready(prepared)) = prepared else { panic!("{prepared:?}") };
+		assert_eq!(prepared.recipe, SurveyRecipe::Bootstrap);
+		assert!(!prepared.profile_published());
+		assert!(prepared.assignments.is_none());
+		assert_eq!(
+			lines(&seen),
+			[
+				"post /v1/jobs/1/pin-target http/1.1",
+				"post /v1/jobs/1/inventory-batches http/1.1",
+				"post /v1/jobs/1/seal-inventory http/1.1",
+				"get /v1/jobs/1/limits http/1.1"
+			]
+		);
+	}
+
+	#[tokio::test]
+	async fn a_sealed_fresh_successor_continues_as_bootstrap_without_an_upload() {
+		let (prepared, seen) =
+			successor("continue_bootstrap", |_, _| vec![("/limits", vec![limits()])]).await;
+		let Ok(Preparation::Ready(prepared)) = prepared else { panic!("{prepared:?}") };
+		assert_eq!(prepared.recipe, SurveyRecipe::Bootstrap);
+		assert_eq!(
+			lines(&seen),
+			["post /v1/jobs/1/pin-target http/1.1", "get /v1/jobs/1/limits http/1.1"]
+		);
+	}
+
+	#[tokio::test]
+	async fn a_successor_seal_without_a_successor_outcome_fails_closed() {
+		let (prepared, seen) = successor("upload", |inventory, _| {
+			vec![
+				(
+					"/inventory-batches",
+					vec![progress(inventory, inventory.len(), false).to_string()],
+				),
+				("/seal-inventory", vec![sealed(inventory, json!({"kind":"sealed"}))]),
+				("/limits", vec![limits()]),
+			]
+		})
+		.await;
+		assert!(matches!(prepared, Err(PrepareError::UnexpectedSubject)), "{prepared:?}");
+		assert_eq!(seen.len(), 3, "no limits read after a refused seal outcome");
 	}
 
 	fn runner(base: reqwest::Url, cache: &std::path::Path) -> Runner {
