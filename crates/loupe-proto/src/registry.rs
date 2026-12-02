@@ -71,6 +71,10 @@ pub struct RegisterRepoRequest<S: Source> {
 	/// the value for this repo regardless of the server default.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub require_approval: Option<bool>,
+	/// Per-repo period after which a campaign reviews the repository afresh.
+	/// `None` inherits the server's `fresh_review_interval_seconds`.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub fresh_review_interval_seconds: Option<u64>,
 }
 
 fn scanner_document_is_absent<S: Source>(document: &Option<crate::ScannerDocument<S>>) -> bool {
@@ -91,6 +95,7 @@ impl<S: Source> RegisterRepoRequest<S> {
 			scanner_config,
 			verification_enabled: None,
 			require_approval: None,
+			fresh_review_interval_seconds: None,
 		}
 	}
 }
@@ -196,6 +201,12 @@ pub struct UpdateRepoRequest {
 	pub require_approval: Option<bool>,
 	#[serde(default, skip_serializing_if = "std::ops::Not::not")]
 	pub inherit_require_approval: bool,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub fresh_review_interval_seconds: Option<u64>,
+	/// Clears the per-repo fresh-review interval back to the server default;
+	/// exclusive with `fresh_review_interval_seconds`.
+	#[serde(default, skip_serializing_if = "std::ops::Not::not")]
+	pub inherit_fresh_review_interval: bool,
 }
 
 /// Response body of `GET /v1/repos`. `RepoSummary` carries a sanitized
@@ -340,8 +351,13 @@ pub struct RepoSummary<S: Source> {
 	/// material. Responses may omit the reporting field.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub reporting: Option<ReportingSummary<S>>,
+	/// Unset when the server default applies.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub fresh_review_interval_seconds: Option<i64>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub last_fresh_review_at: Option<i64>,
 }
-record_impls!(RepoSummary<S> { id, clone_url, host, owner, repo, default_branch, scan_interval_seconds, disabled_at, verification_enabled, require_approval, last_scanned_sha, last_scanned_at, created_at, reporting });
+record_impls!(RepoSummary<S> { id, clone_url, host, owner, repo, default_branch, scan_interval_seconds, disabled_at, verification_enabled, require_approval, last_scanned_sha, last_scanned_at, created_at, reporting, fresh_review_interval_seconds, last_fresh_review_at });
 
 /// Body of `POST /v1/workers` (admin-only). Returns the freshly-minted
 /// client cert + key + the CA cert; this is the **only** time the client
@@ -428,6 +444,7 @@ mod tests {
 			scanner_config: Some(scanner(json!({"regex": {"enabled": true}}))),
 			verification_enabled: Some(true),
 			require_approval: Some(false),
+			fresh_review_interval_seconds: Some(86400),
 		};
 		let s = serde_json::to_string(&req).unwrap();
 		assert_eq!(
@@ -436,7 +453,8 @@ mod tests {
 				"protocol_version":PROTOCOL_VERSION,"clone_url":"https://github.com/acme/widget.git",
 				"branch":"main","scan_interval_seconds":3600,
 				"reporting":{"kind":"github_issue","target_owner":"acme","target_repo":"security","github_pat":"ghp_xxx"},
-				"scanner_config":{"regex":{"enabled":true}},"verification_enabled":true,"require_approval":false
+				"scanner_config":{"regex":{"enabled":true}},"verification_enabled":true,"require_approval":false,
+				"fresh_review_interval_seconds":86400
 			})
 		);
 		// Sanity check: the wire form does not leak `pat_secret_id`.
@@ -512,6 +530,8 @@ mod tests {
 			last_scanned_at: None,
 			created_at: 42,
 			reporting,
+			fresh_review_interval_seconds: None,
+			last_fresh_review_at: None,
 		}
 	}
 

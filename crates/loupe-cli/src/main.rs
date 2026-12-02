@@ -186,6 +186,13 @@ struct RepoUpdateArgs {
 	/// `--disable` if you want to stop scheduled scans.
 	#[arg(long)]
 	interval: Option<u64>,
+	/// Set the period (seconds) after which a review campaign reviews the
+	/// repository afresh instead of carrying prior work forward.
+	#[arg(long, conflicts_with = "inherit_fresh_review_interval")]
+	fresh_review_interval: Option<u64>,
+	/// Clear the per-repo fresh-review period back to the server default.
+	#[arg(long)]
+	inherit_fresh_review_interval: bool,
 	/// Route findings through the verify flow before dispatching.
 	#[arg(long, conflicts_with = "no_verification")]
 	verification_enabled: bool,
@@ -259,6 +266,10 @@ struct RepoAddArgs {
 	/// `require_approval_default`.
 	#[arg(long, conflicts_with = "require_approval")]
 	no_require_approval: bool,
+	/// Period (seconds) after which a review campaign reviews the
+	/// repository afresh. Without it the server default applies.
+	#[arg(long)]
+	fresh_review_interval: Option<u64>,
 }
 
 // debug-ok: registration arguments redact content; removal carries an ID.
@@ -700,6 +711,7 @@ fn register_repo_request(a: RepoAddArgs) -> RegisterRepoRequest<Config> {
 		scanner_config: None,
 		verification_enabled,
 		require_approval,
+		fresh_review_interval_seconds: a.fresh_review_interval,
 	}
 }
 
@@ -821,6 +833,8 @@ async fn repo_update(
 		verification_enabled,
 		require_approval,
 		inherit_require_approval: a.inherit_approval,
+		fresh_review_interval_seconds: a.fresh_review_interval,
+		inherit_fresh_review_interval: a.inherit_fresh_review_interval,
 	};
 	#[allow(
 		clippy::disallowed_methods,

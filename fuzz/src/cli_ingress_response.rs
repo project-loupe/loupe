@@ -296,6 +296,8 @@ const REPO: &[&str] = &[
 	"last_scanned_at",
 	"created_at",
 	"reporting",
+	"fresh_review_interval_seconds",
+	"last_fresh_review_at",
 ];
 const DETAIL: &[&str] = &[
 	"protocol_version",

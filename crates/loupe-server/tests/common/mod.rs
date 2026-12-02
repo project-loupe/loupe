@@ -75,6 +75,7 @@ pub fn new_repo() -> loupe_storage::repos::NewRepo<loupe_provenance::Operator> {
 		reporting: loupe_core::ReportingDestination::Manual,
 		verification_enabled: false,
 		require_approval: Some(false),
+		fresh_review_interval_seconds: None,
 	}
 }
 
@@ -134,6 +135,7 @@ pub fn register_local_repo(
 			reporting,
 			verification_enabled: request.verification_enabled.unwrap(),
 			require_approval: request.require_approval,
+			fresh_review_interval_seconds: None,
 		},
 		pat.as_ref(),
 	)

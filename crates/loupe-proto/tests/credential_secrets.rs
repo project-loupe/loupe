@@ -38,6 +38,7 @@ fn registration() -> RegisterRepoRequest<Server> {
 		scanner_config: Some(scanner(json!({"regex":{"enabled":true}}))),
 		verification_enabled: Some(true),
 		require_approval: Some(false),
+		fresh_review_interval_seconds: None,
 	}
 }
 

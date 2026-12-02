@@ -67,6 +67,7 @@ mod tests {
 					reporting: loupe_core::ReportingDestination::Manual,
 					verification_enabled: false,
 					require_approval: None,
+					fresh_review_interval_seconds: None,
 				},
 				None,
 				0,

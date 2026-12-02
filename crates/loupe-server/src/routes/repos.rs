@@ -33,7 +33,20 @@ fn row_to_summary(r: RepoRow) -> RepoSummary<Db> {
 		last_scanned_sha: r.last_scanned_sha,
 		last_scanned_at: r.last_scanned_at,
 		created_at: r.created_at,
+		fresh_review_interval_seconds: r.fresh_review_interval_seconds,
+		last_fresh_review_at: r.last_fresh_review_at,
 	}
+}
+
+fn fresh_review_interval(seconds: Option<u64>) -> Result<Option<i64>, (StatusCode, String)> {
+	seconds
+		.map(|seconds| {
+			i64::try_from(seconds).ok().filter(|seconds| *seconds > 0).ok_or((
+				StatusCode::BAD_REQUEST,
+				"fresh_review_interval_seconds must be positive and fit 63 bits".into(),
+			))
+		})
+		.transpose()
 }
 // debug-ok: this repository list query contains only an optional numeric limit.
 #[derive(Debug, Deserialize)]
@@ -125,6 +138,7 @@ pub async fn create(
 		reporting,
 		verification_enabled: req.verification_enabled.unwrap_or(state.verification_default),
 		require_approval: req.require_approval,
+		fresh_review_interval_seconds: fresh_review_interval(req.fresh_review_interval_seconds)?,
 	};
 	let id = registry::register_repository(
 		&state.db,
@@ -173,6 +187,18 @@ pub async fn update(
 			"require_approval and inherit_require_approval are mutually exclusive".into(),
 		));
 	}
+	if req.fresh_review_interval_seconds.is_some() && req.inherit_fresh_review_interval {
+		return Err((
+			StatusCode::BAD_REQUEST,
+			"fresh_review_interval_seconds and inherit_fresh_review_interval are mutually exclusive"
+				.into(),
+		));
+	}
+	let fresh_review_interval_seconds = if req.inherit_fresh_review_interval {
+		Some(None)
+	} else {
+		fresh_review_interval(req.fresh_review_interval_seconds)?.map(Some)
+	};
 	let patch = RepoUpdate {
 		disabled: req.disabled,
 		scan_interval_seconds: req.scan_interval_seconds.map(|n| n as i64),
@@ -182,6 +208,7 @@ pub async fn update(
 		} else {
 			req.require_approval.map(Some)
 		},
+		fresh_review_interval_seconds,
 	};
 	let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() as i64;
 	if repository(&state, &operator, id, |scope| repos::update(scope, &patch, now))? {

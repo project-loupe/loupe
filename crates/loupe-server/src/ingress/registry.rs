@@ -31,6 +31,8 @@ struct RawRegisterRepo<'a> {
 	verification_enabled: Option<bool>,
 	#[serde(default)]
 	require_approval: Option<bool>,
+	#[serde(default)]
+	fresh_review_interval_seconds: Option<u64>,
 }
 
 pub(crate) struct RegisterRepoDecoder;
@@ -56,6 +58,8 @@ struct RegisterContent<'a> {
 	_verification_enabled: Option<bool>,
 	#[serde(default, rename = "require_approval")]
 	_require_approval: Option<bool>,
+	#[serde(default, rename = "fresh_review_interval_seconds")]
+	_fresh_review_interval_seconds: Option<u64>,
 }
 pub(crate) struct RegisterRepoInput {
 	protocol_version: u16,
@@ -68,6 +72,7 @@ pub(crate) struct RegisterRepoInput {
 	scanner_config: loupe_core::ScannerDocument<Operator>,
 	verification_enabled: Option<bool>,
 	require_approval: Option<bool>,
+	fresh_review_interval_seconds: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -205,6 +210,7 @@ impl Validate<&[u8], Operator> for RegisterRepoDecoder {
 			scanner_config: loupe_core::ScannerDocument::registered(&mark, content.scanner_config)?,
 			verification_enabled: raw.verification_enabled,
 			require_approval: raw.require_approval,
+			fresh_review_interval_seconds: raw.fresh_review_interval_seconds,
 		})
 	}
 }
@@ -240,6 +246,7 @@ impl RegisterRepoDecoder {
 				scanner_config: Some(input.scanner_config),
 				verification_enabled: input.verification_enabled,
 				require_approval: input.require_approval,
+				fresh_review_interval_seconds: input.fresh_review_interval_seconds,
 			},
 		})
 	}

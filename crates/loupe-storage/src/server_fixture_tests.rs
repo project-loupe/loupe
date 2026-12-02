@@ -35,6 +35,7 @@ fn database(verification: bool, approval: bool) -> (Db, i64, i64) {
 			reporting: ReportingDestination::Manual,
 			verification_enabled: verification,
 			require_approval: Some(approval),
+			fresh_review_interval_seconds: None,
 		},
 		None,
 		0,
@@ -301,6 +302,7 @@ fn github_registration_stores_pat_separately_and_app_registration_creates_none()
 		},
 		verification_enabled: false,
 		require_approval: Some(false),
+		fresh_review_interval_seconds: None,
 	};
 	let registry::ReportingWrite::Done(repo) = registry::register_repository(
 		&db,

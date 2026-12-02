@@ -138,6 +138,7 @@ mod tests {
 					},
 					verification_enabled: false,
 					require_approval: None,
+					fresh_review_interval_seconds: None,
 				},
 				Some(&loupe_provenance::Secret::new("x".into())),
 				0,

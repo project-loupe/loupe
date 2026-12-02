@@ -154,6 +154,7 @@ fn operator_expected(kind: usize, body: &[u8]) -> Option<Value> {
 					"scanner_config",
 					"verification_enabled",
 					"require_approval",
+					"fresh_review_interval_seconds",
 				],
 			);
 			if !texts(&value, &["clone_url", "branch"], false) {
