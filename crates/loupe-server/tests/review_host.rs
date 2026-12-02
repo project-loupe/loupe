@@ -854,6 +854,71 @@ async fn a_changed_security_model_source_seals_a_fresh_basis() {
 }
 
 #[tokio::test]
+async fn a_fresh_successor_bootstraps_a_new_profile_and_activates_at_finalize() {
+	for fallback in [true, false] {
+		let mut f = fixture();
+		let predecessor = prepare(&f).await;
+		set(&f, &format!("INSERT INTO leads(generation_id,identity_family,identity_anchor,identity_fingerprint,anchored_payload,anchored_digest,commit_sha,created_at) VALUES({predecessor},'family','anchor',zeroblob(32),'{{}}',zeroblob(32),'{SHA}',0)"));
+		follow_up(&mut f, predecessor);
+		set(&f, "UPDATE registered_repos SET last_fresh_review_at=7 WHERE id=1");
+		if !fallback {
+			set(
+				&f,
+				&format!(
+					"UPDATE review_campaigns SET fresh_reason='requested' WHERE campaign_id={}",
+					f.campaign
+				),
+			);
+		}
+		let pin = post(
+			&f,
+			"pin-target",
+			json!({"protocol_version":4,"commit_sha":NEXT_SHA,"baseline_ancestry":"not_descendant"}),
+		)
+		.await;
+		let successor = pin["generation"]["generation_id"].as_i64().unwrap();
+		post(&f, "inventory-batches", chunk_at(&entries(), 0, 3, 0xbb)).await;
+		assert_eq!(
+			post(&f, "seal-inventory", json!({"protocol_version":4})).await["outcome"]["kind"],
+			"continue_bootstrap"
+		);
+		let profile = json!({"protocol_version":4,"profile":{"scope":"fresh"}});
+		let published = post(&f, "publish-profile", profile.clone()).await;
+		assert_eq!(published["profile_version"], 2, "a fresh profile follows its predecessor's");
+		assert_eq!(post(&f, "publish-profile", profile).await, published);
+		let finished = post(
+			&f,
+			"finalize-survey",
+			json!({"protocol_version":4,"payload":{"version":1,"terminal_reason":"partial",
+				"continuation":"More later","security_model_notes":"none"}}),
+		)
+		.await;
+		assert_eq!(finished["receipt"]["terminal_reason"], "partial", "{finished}");
+		assert_eq!(generation_row(&f, successor).0, "active");
+		assert_eq!(generation_row(&f, predecessor).0, "retired");
+		let carried: (i64, i64) = f
+			.offline
+			.external_corruption(|conn| {
+				Ok(conn.query_row(
+					"SELECT COUNT(*),COALESCE(SUM(needs_revalidation),0) FROM leads WHERE generation_id=?1",
+					[successor],
+					|r| Ok((r.get(0)?, r.get(1)?)),
+				)?)
+			})
+			.unwrap();
+		let fresh_at =
+			sql::<i64>(&f, "SELECT last_fresh_review_at FROM registered_repos WHERE id=1");
+		if fallback {
+			assert_eq!(carried, (1, 1), "a fallback basis carries leads to revalidate");
+			assert_eq!(fresh_at, 7, "a fallback basis does not reset the fresh-review clock");
+		} else {
+			assert_eq!(carried, (0, 0), "a requested fresh review drops leads");
+			assert!(fresh_at > 7, "a requested fresh review resets the clock");
+		}
+	}
+}
+
+#[tokio::test]
 async fn host_routes_require_protocol_and_identical_subject_denials() {
 	let f = fixture();
 	let valid = json!({"protocol_version":4,"commit_sha":SHA,"baseline_ancestry":"none"});

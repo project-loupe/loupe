@@ -201,7 +201,7 @@ fn finalize(scope: &PhaseScope<'_, '_>, payload: &TerminalPayload) -> Result<Sur
 	let generation =
 		generations::get_for_repo_raw(tx, repo, generation_id)?.ok_or(Error::ScopeDenied)?;
 	if generation.state == generations::State::Building {
-		let owns:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM generation_manifests m JOIN review_generations g ON g.generation_id=m.generation_id WHERE g.generation_id=?1 AND g.repo_id=?2 AND m.owner_job_id=?3 AND g.predecessor_generation_id IS NULL AND m.sealed_at IS NOT NULL)",params![generation_id,repo,scope.job.id],|row|row.get(0))?;
+		let owns:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM generation_manifests m JOIN review_generations g ON g.generation_id=m.generation_id WHERE g.generation_id=?1 AND g.repo_id=?2 AND m.owner_job_id=?3 AND (g.predecessor_generation_id IS NULL OR g.carry_basis<>'carried') AND m.sealed_at IS NOT NULL)",params![generation_id,repo,scope.job.id],|row|row.get(0))?;
 		if !scope.bootstrap || !owns {
 			return Err(Error::ScopeDenied);
 		}
@@ -210,7 +210,7 @@ fn finalize(scope: &PhaseScope<'_, '_>, payload: &TerminalPayload) -> Result<Sur
 	validate_producer(tx, scope, &generation)?;
 	let mut summary = coverage(tx, &generation)?;
 	if generation.state == generations::State::Building {
-		generations::activate_raw(tx, repo, generation_id, now)?;
+		activate_bootstrap(scope, &generation)?;
 	}
 	generations::set_coverage_raw(
 		tx,
@@ -228,6 +228,48 @@ fn finalize(scope: &PhaseScope<'_, '_>, payload: &TerminalPayload) -> Result<Sur
 		count.checked_add(u64::from(batch.expected_unit_count)).ok_or_else(incompatible)
 	})?;
 	terminal::seal(scope, &audit, payload, &summary)
+}
+
+/// Activates a bootstrap, retiring a predecessor it replaces. A fallback
+/// fresh basis brings the predecessor's leads along for revalidation; every
+/// unfinished verification follows the activated generation; a first or a
+/// requested or periodic fresh review resets the repository's clock.
+fn activate_bootstrap(
+	scope: &PhaseScope<'_, '_>, generation: &generations::Generation,
+) -> Result<()> {
+	use generations::CarryBasis as B;
+	let tx = scope.transaction.conn;
+	let now = scope.transaction.now;
+	let repo = generation.repo_id;
+	let id = generation.generation_id;
+	if let Some(predecessor) = generation.predecessor_generation_id
+		&& !matches!(generation.carry_basis, Some(B::FreshRequested | B::FreshInterval))
+	{
+		crate::carry::carry_leads_fresh_raw(
+			tx,
+			repo,
+			&crate::carry::Request {
+				predecessor,
+				successor: id,
+				campaign: scope.job.campaign_id,
+				job: scope.job.id,
+				now,
+			},
+		)?;
+	}
+	generations::activate_raw(tx, repo, id, now)?;
+	if generation.predecessor_generation_id.is_some() {
+		crate::review_intents::rebind_verification_raw(tx, repo, id, scope.job.campaign_id, now)?;
+	}
+	if generation.predecessor_generation_id.is_none()
+		|| matches!(generation.carry_basis, Some(B::FreshRequested | B::FreshInterval))
+	{
+		tx.execute(
+			"UPDATE registered_repos SET last_fresh_review_at=?2 WHERE id=?1",
+			params![repo, now],
+		)?;
+	}
+	Ok(())
 }
 
 #[cfg(test)]

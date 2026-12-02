@@ -510,6 +510,51 @@ pub(crate) fn carry_leads_raw<S: Source>(
 	Ok(counts)
 }
 
+/// Re-creates the predecessor's open and deferred leads in a successor built
+/// on a fallback fresh basis, each flagged for revalidation, when the
+/// successor activates. No unit is carried, so no lead keeps its unit.
+pub(crate) fn carry_leads_fresh_raw(
+	tx: &Connection, repo: i64, request: &Request,
+) -> Result<LeadCounts> {
+	let Request { predecessor, successor, campaign, job, now } = *request;
+	let (predecessor_commit, successor_commit, sealed): (String, String, bool) = tx.query_row(
+		"SELECT p.generation_commit_sha,s.generation_commit_sha,
+		 EXISTS(SELECT 1 FROM generation_manifests m WHERE m.generation_id=p.generation_id AND m.sealed_at IS NOT NULL AND m.received_entry_count=m.expected_entry_count)
+		 FROM review_generations p JOIN review_generations s ON s.predecessor_generation_id=p.generation_id AND s.repo_id=p.repo_id
+		 WHERE p.generation_id=?1 AND s.generation_id=?2 AND p.repo_id=?3",
+		params![predecessor, successor, repo],
+		|r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+	)?;
+	let mut old = crate::inventory::ManifestReader::new(tx)?;
+	let mut new = crate::inventory::ManifestReader::new(tx)?;
+	// Without a sealed predecessor manifest no path can be traced: every ref
+	// is judged against the successor's manifest alone.
+	let diff = InventoryDiff::compute(
+		old.entries(if sealed { predecessor } else { successor })?,
+		new.entries(successor)?,
+	)
+	.map_err(|error| match error {
+		loupe_core::inventory_diff::DiffError::Read(error) => error,
+		_ => Error::Conflict(Conflict::InventoryPath),
+	})?;
+	let ctx = Context {
+		repo,
+		campaign,
+		predecessor,
+		predecessor_commit: &predecessor_commit,
+		successor,
+		successor_commit: &successor_commit,
+		job,
+		now,
+	};
+	let counts = carry_leads_raw(tx, &ctx, &[], &HashMap::new(), &diff)?;
+	tx.execute(
+		"UPDATE leads SET needs_revalidation=1 WHERE generation_id=?1 AND carried_from_lead_id IS NOT NULL AND status<>'closed'",
+		[successor],
+	)?;
+	Ok(counts)
+}
+
 /// What a carry joins. The preparation job leased for the campaign that
 /// prepares the successor is recorded as the producer of everything carried.
 // debug-ok: identifiers and a time only.

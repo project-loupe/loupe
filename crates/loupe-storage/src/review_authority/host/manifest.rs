@@ -160,24 +160,30 @@ impl PhaseScope<'_, '_> {
 		}
 		let conn = self.transaction.conn;
 		let digest = *profile.digest();
+		// A successor's fresh profile follows its predecessor's version.
+		let version: i64 = conn.query_row(
+			"SELECT COALESCE((SELECT p.profile_version FROM review_generations p WHERE p.generation_id=g.predecessor_generation_id),0)+1 FROM review_generations g WHERE g.generation_id=?1",
+			[manifest.generation_id],
+			|row| row.get(0),
+		)?;
 		let prior=conn.query_row("SELECT operation,payload_digest,response FROM job_checkpoints WHERE job_id=?1 AND client_key='publish_profile:bootstrap'",[self.job.id],|row|Ok((crate::ingress::operation(row,0)?,row.get::<_,Vec<u8>>(1)?,crate::ingress::db_payload(row,2)?))).optional()?;
 		if let Some((operation, prior_digest, _)) = prior {
 			if operation.expose() != "publish_profile" || prior_digest != digest {
 				return Err(Error::Conflict(Conflict::Checkpoint));
 			}
 		} else {
-			let changed=conn.execute("UPDATE review_generations SET profile_version=1,generated_profile=?2,generated_profile_digest=?3,generated_profile_source='agent' WHERE generation_id=?1 AND repo_id=?4 AND state='building' AND generated_profile IS NULL AND profile_version=1",params![manifest.generation_id,profile.expose(),digest.as_slice(),self.job.repo_id])?;
+			let changed=conn.execute("UPDATE review_generations SET profile_version=?5,generated_profile=?2,generated_profile_digest=?3,generated_profile_source='agent',profile_created_at=?6 WHERE generation_id=?1 AND repo_id=?4 AND state='building' AND generated_profile IS NULL AND profile_version=1",params![manifest.generation_id,profile.expose(),digest.as_slice(),self.job.repo_id,version,self.transaction.now])?;
 			if changed != 1 {
 				return Err(generation_state());
 			}
-			conn.execute("INSERT INTO job_checkpoints(job_id,client_key,operation,payload_digest,response,created_at) VALUES(?1,'publish_profile:bootstrap','publish_profile',?2,'{\"profile_version\":1}',?3)",params![self.job.id,digest.as_slice(),self.transaction.now])?;
+			conn.execute("INSERT INTO job_checkpoints(job_id,client_key,operation,payload_digest,response,created_at) VALUES(?1,'publish_profile:bootstrap','publish_profile',?2,?4,?3)",params![self.job.id,digest.as_slice(),self.transaction.now,format!("{{\"profile_version\":{version}}}")])?;
 		}
 		let published=conn.query_row("SELECT profile_version,generated_profile,generated_profile_digest,generated_profile_source FROM review_generations WHERE generation_id=?1 AND repo_id=?2",params![manifest.generation_id,self.job.repo_id],|row| {
 			let profile=crate::ingress::profile::frozen_profile(row,0,1,2,3)?.ok_or(rusqlite::Error::InvalidQuery)?;
 			let digest:Vec<u8>=row.get(2)?;
 			Ok(PublishedProfile { version:i64::from(profile.version.get()),digest:digest.try_into().map_err(|_|rusqlite::Error::InvalidQuery)?,digest_hex:profile.digest })
 		})?;
-		if published.version != 1 || published.digest != digest {
+		if published.version != version || published.digest != digest {
 			return Err(Error::Conflict(Conflict::Checkpoint));
 		}
 		Ok(published)

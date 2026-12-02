@@ -238,7 +238,12 @@ pub fn activate_generation(scope: &RepoScope<'_>, campaign_id: i64, now: i64) ->
 	{
 		return Err(Error::Conflict(Conflict::GenerationState));
 	}
-	generations::activate(scope, id, now)
+	generations::activate(scope, id, now)?;
+	scope.conn.execute(
+		"UPDATE registered_repos SET last_fresh_review_at=?2 WHERE id=?1",
+		params![scope.repo_id, now],
+	)?;
+	Ok(())
 }
 
 /// Compatibility hook. Ordinary work is materialized only by its winning claim.
