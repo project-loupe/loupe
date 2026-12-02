@@ -470,8 +470,12 @@ fn validate_parent(tx: &Connection, intent: &review_intents::Intent, kind: &JobK
 	let parent = get_job(tx, intent.repo_id, intent.originating_job_id)?;
 	if parent.repo_id != intent.repo_id
 		|| parent.campaign_id != Some(intent.originating_campaign_id)
-		|| parent.generation_id != intent.generation_id
-	{
+		|| !match intent.subject {
+			Subject::Lead(_) => parent.generation_id == intent.generation_id,
+			Subject::Finding(_) => {
+				review_intents::same_or_ancestor(tx, parent.generation_id, intent.generation_id)?
+			},
+		} {
 		return Err(conflict());
 	}
 	let valid = if intent.kind == IntentKind::LogicalContinuation {

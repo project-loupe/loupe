@@ -892,3 +892,81 @@ pub(crate) fn test_policy(
 	}
 	Ok(decision)
 }
+
+const SUCCESSOR: &str = "1123456789012345678901234567890123456789";
+/// Generation 12 succeeds 11 at another commit whose manifest no longer
+/// lists the finding's location, and campaign 3 prepares it.
+fn succeed(tx: &Transaction<'_>) -> Result<()> {
+	tx.execute("UPDATE review_generations SET generation_commit_sha=?1,workflow_contract_version=2,profile_version=1,generated_profile=(SELECT generated_profile FROM review_generations WHERE generation_id=11),generated_profile_digest=(SELECT generated_profile_digest FROM review_generations WHERE generation_id=11),generated_profile_source='agent' WHERE generation_id=12",[SUCCESSOR])?;
+	tx.execute("INSERT INTO generation_manifests(generation_id,format_version,expected_entry_count,received_entry_count,expected_digest,created_at,sealed_at) VALUES(12,1,1,1,zeroblob(32),0,0)",[])?;
+	tx.execute("INSERT INTO generation_inventory(generation_id,path,source_path,raw_path,blob_sha,entry_kind,git_mode,manifest_position,disposition,created_at) VALUES(12,'other.rs','other.rs',CAST('other.rs' AS BLOB),?1,'tracked',33188,0,'context',0)",[SHA])?;
+	tx.execute("UPDATE review_campaigns SET state='finished' WHERE campaign_id=1", [])?;
+	tx.execute("INSERT INTO review_campaigns(campaign_id,repo_id,recipe,trigger,target_commit_sha,generation_id,state,effective_policy,effective_policy_digest,deadline_at,created_at) SELECT 3,1,'incremental','manual',?1,12,'active',effective_policy,effective_policy_digest,10000,0 FROM review_campaigns WHERE campaign_id=1",[SUCCESSOR])?;
+	tx.execute(
+		"INSERT INTO campaign_admission_spending(campaign_id,policy_version) VALUES(3,2)",
+		[],
+	)?;
+	crate::generations::activate_raw(tx, 1, 12, 100)?;
+	Ok(())
+}
+
+#[test]
+fn rebound_verification_is_admitted_in_the_successor_despite_deleted_locations() {
+	fixture()
+		.with_conn(|conn| {
+			transaction::immediate(conn, |tx| {
+				let id = finding(tx)?;
+				tx.execute("UPDATE finding_verification_intents SET state='blocked',block_reason='requires_successor' WHERE finding_id=?1",[id])?;
+				succeed(tx)?;
+				assert_eq!(review_intents::rebind_verification_raw(tx, 1, 12, 3, 100)?, 1);
+				let intent = review_intents::get_subject(&scope(tx, 1), review_intents::Subject::Finding(id))?.unwrap();
+				assert_eq!((intent.generation_id, intent.admission_campaign_id, intent.revision, intent.state), (Some(12), 3, 2, review_intents::State::Pending));
+				assert_eq!(intent.source_commit_sha.expose(), SUCCESSOR);
+				let response = claim(tx, &[JobKind::Verify], LEASE_BYTES)?.expect("admitted, not quarantined");
+				let job = jobs::get(&scope(tx, 1), response.job.id)?.unwrap();
+				assert_eq!((job.target_finding_id, job.generation_id, job.campaign_id), (Some(id), Some(12), Some(3)));
+				Ok(())
+			})
+		})
+		.unwrap();
+}
+
+#[test]
+fn rebinding_keeps_external_waits_blocked_and_live_jobs_bound() {
+	for (state, block, live, expected) in [
+		(
+			"blocked",
+			Some("awaiting_proof_infrastructure"),
+			false,
+			Some((12, review_intents::State::Blocked)),
+		),
+		("blocked", Some("campaign_cancelled"), false, Some((12, review_intents::State::Pending))),
+		("pending", None, false, Some((12, review_intents::State::Pending))),
+		("admitted", None, true, None),
+		("complete", None, false, None),
+	] {
+		fixture()
+			.with_conn(|conn| {
+				transaction::immediate(conn, |tx| {
+					let id = finding(tx)?;
+					tx.execute("INSERT INTO jobs(id,repo_id,kind,state,campaign_id,generation_id,target_finding_id,enqueued_at) VALUES(300,1,'verify',?1,1,11,?2,0)",params![if live {"leased"} else {"failed"},id])?;
+					tx.execute("UPDATE finding_verification_intents SET state=?2,block_reason=?3,admitted_job_id=CASE WHEN ?2='admitted' THEN 300 END WHERE finding_id=?1",params![id,state,block])?;
+					succeed(tx)?;
+					let rebound = review_intents::rebind_verification_raw(tx, 1, 12, 3, 100)?;
+					let intent = review_intents::get_subject(&scope(tx, 1), review_intents::Subject::Finding(id))?.unwrap();
+					match expected {
+						Some((generation, state)) => {
+							assert_eq!(rebound, 1);
+							assert_eq!((intent.generation_id, intent.state, intent.admitted_job_id), (Some(generation), state, None));
+						},
+						None => {
+							assert_eq!(rebound, 0);
+							assert_eq!(intent.generation_id, Some(11));
+						},
+					}
+					Ok(())
+				})
+			})
+			.unwrap();
+	}
+}

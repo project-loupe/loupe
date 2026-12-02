@@ -154,20 +154,41 @@ pub(super) fn finding_snapshot<E: From<Error>>(
 	)?;
 	if details.repo_id != plan.repo
 		|| details.workflow_contract_version != WORKFLOW_CONTRACT_VERSION
-		|| details.reviewed_commit_sha.expose() != plan.context.target_commit.expose()
-		|| details.profile_version != i64::from(profile.version.get())
-		|| digest != profile.digest
 	{
 		return Err(invalid());
 	}
-	let refs: Vec<_> = details
-		.evidence
-		.material_locations
-		.as_slice()
-		.iter()
-		.map(|l| SourceRef { path: l.file.clone(), symbol: None })
-		.collect();
-	crate::inventory::verify_refs_raw(tx, plan.repo, generation, &refs)?;
+	// A fresh successor of the same commit publishes the next profile; a finding
+	// reviewed under an earlier profile was reviewed in an earlier generation.
+	if details.reviewed_commit_sha.expose() == plan.context.target_commit.expose()
+		&& details.profile_version == i64::from(profile.version.get())
+	{
+		if digest != profile.digest {
+			return Err(invalid());
+		}
+		let refs: Vec<_> = details
+			.evidence
+			.material_locations
+			.as_slice()
+			.iter()
+			.map(|l| SourceRef { path: l.file.clone(), symbol: None })
+			.collect();
+		crate::inventory::verify_refs_raw(tx, plan.repo, generation, &refs)?;
+	} else {
+		// A finding reviewed in an earlier generation is verified at the
+		// successor's commit, where its locations may have moved or gone.
+		let earlier: Vec<i64> = tx
+			.prepare("SELECT generation_id FROM review_generations WHERE repo_id=?1 AND generation_commit_sha=?2 AND generation_id<>?3")?
+			.query_map(params![plan.repo, details.reviewed_commit_sha.expose(), generation], |r| r.get(0))?
+			.collect::<rusqlite::Result<_>>()?;
+		let mut reviewed_earlier = false;
+		for earlier in earlier {
+			reviewed_earlier |=
+				crate::review_intents::same_or_ancestor(tx, Some(earlier), Some(generation))?;
+		}
+		if !reviewed_earlier {
+			return Err(invalid());
+		}
+	}
 	let (severity, title, description) = tx.query_row(
 		"SELECT severity,title,description,source FROM findings WHERE id=?1 AND repo_id=?2",
 		params![id, plan.repo],
