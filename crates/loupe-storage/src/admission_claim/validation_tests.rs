@@ -880,6 +880,11 @@ pub(crate) fn test_policy(
 			RecipeDecision::Incremental => {
 				active && context.campaign_recipe == crate::campaigns::Recipe::Incremental
 			},
+			RecipeDecision::PrepareSuccessor => {
+				g.state == crate::generations::State::Building
+					&& g.predecessor.is_some()
+					&& g.carry_basis.is_none()
+			},
 			RecipeDecision::Drilldown | RecipeDecision::Verify => active || bootstrap,
 		};
 		if !supported {

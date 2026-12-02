@@ -45,13 +45,17 @@ pub enum RecipeDecision {
 	Bootstrap,
 	Coverage,
 	Incremental,
+	/// Preparation of a successor generation: no batch, no readiness.
+	PrepareSuccessor,
 	Drilldown,
 	Verify,
 }
 impl RecipeDecision {
 	pub fn phase(self) -> Phase {
 		match self {
-			Self::Bootstrap | Self::Coverage | Self::Incremental => Phase::Survey,
+			Self::Bootstrap | Self::Coverage | Self::Incremental | Self::PrepareSuccessor => {
+				Phase::Survey
+			},
 			Self::Drilldown => Phase::Drilldown,
 			Self::Verify => Phase::Verify,
 		}

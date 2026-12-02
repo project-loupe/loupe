@@ -204,8 +204,9 @@ fn pick<T: Copy, const N: usize>(items: [T; N]) -> T {
 }
 
 // Bound: The whole closed domain, enumerated symbolically without loops:
-// 7 recipe kinds, 4 campaign recipes, no generation or one of 3 states with
-// predecessor and commit-equality flags, head presence and 4 access purposes.
+// 8 recipe kinds, 4 campaign recipes, no generation or one of 3 states with
+// predecessor and commit-equality flags and 8 carry bases (none or one of 7),
+// head presence and 4 access purposes.
 // The decision takes only these closed values, so this is exhaustive.
 // The oracle is the B4 authority contract's "Supported recipes" table.
 // invariant: I1
@@ -213,13 +214,14 @@ fn pick<T: Copy, const N: usize>(items: [T; N]) -> T {
 #[kani::proof]
 fn recipe_support_matches_spec() {
 	use crate::review::authority::support::{
-		supported, Access, CampaignRecipe as C, GenerationFacts, GenerationState as G,
-		RecipeKind as R, SupportFacts,
+		supported, Access, CampaignRecipe as C, CarryBasis as B, GenerationFacts,
+		GenerationState as G, RecipeKind as R, SupportFacts,
 	};
 	let recipe = pick([
 		R::Bootstrap,
 		R::Coverage,
 		R::Incremental,
+		R::PrepareSuccessor,
 		R::Reconciliation,
 		R::Corroboration,
 		R::Drilldown,
@@ -230,6 +232,16 @@ fn recipe_support_matches_spec() {
 			state: pick([G::Building, G::Active, G::Retired]),
 			predecessor_present: kani::any(),
 			commits_equal: kani::any(),
+			basis: pick([
+				None,
+				Some(B::Carried),
+				Some(B::FreshRequested),
+				Some(B::FreshInterval),
+				Some(B::FreshAncestry),
+				Some(B::FreshManifest),
+				Some(B::FreshSecurityModel),
+				Some(B::FreshLimit),
+			]),
 		})
 	} else {
 		None
@@ -250,6 +262,19 @@ fn recipe_support_matches_spec() {
 	let same_active = generation.is_some_and(|g| g.commits_equal && g.state == G::Active);
 	let initial_building = generation
 		.is_some_and(|g| g.commits_equal && g.state == G::Building && !g.predecessor_present);
+	let successor = |fresh: bool| {
+		facts.campaign == C::Incremental
+			&& generation.is_some_and(|g| {
+				g.commits_equal
+					&& g.state == G::Building
+					&& g.predecessor_present
+					&& if fresh {
+						g.basis.is_some_and(|b| b != B::Carried)
+					} else {
+						g.basis.is_none()
+					}
+			})
+	};
 	let ordinary_campaign = matches!(facts.campaign, C::Bootstrap | C::Incremental);
 	let child = matches!(recipe, R::Drilldown | R::Verify);
 	let rows = [
@@ -260,6 +285,8 @@ fn recipe_support_matches_spec() {
 		recipe == R::Incremental && facts.campaign == C::Incremental && same_active,
 		child && ordinary_campaign && same_active,
 		child && facts.campaign == C::Bootstrap && initial_building,
+		recipe == R::PrepareSuccessor && successor(false),
+		(recipe == R::Bootstrap || child) && successor(true),
 	];
 	let actual = supported(recipe, facts);
 	assert_eq!(actual, rows.iter().any(|row| *row));
@@ -270,5 +297,7 @@ fn recipe_support_matches_spec() {
 	kani::cover!(rows[4], "incremental on same-commit active generation");
 	kani::cover!(rows[5], "child on active generation");
 	kani::cover!(rows[6], "child on initial bootstrap building generation");
+	kani::cover!(rows[7], "successor preparation before its basis");
+	kani::cover!(rows[8], "bootstrap or child on a fresh successor");
 	kani::cover!(!actual, "denied context");
 }

@@ -162,8 +162,8 @@ pub(super) fn planned<E: From<Error>>(
 		return Err(invalid());
 	}
 	let generation_context = generation.map(|id| tx.query_row(
-		"SELECT predecessor_generation_id,generation_commit_sha,state FROM review_generations WHERE generation_id=?1 AND repo_id=?2 AND workflow_contract_version=?3",
-		params![id,repo,WORKFLOW_CONTRACT_VERSION], |r| Ok(Generation { id,predecessor:r.get(0)?,commit:crate::ingress::revision(r,1)?,state:crate::review::parsed(r,2)? }))).transpose()?;
+		"SELECT predecessor_generation_id,generation_commit_sha,state,carry_basis FROM review_generations WHERE generation_id=?1 AND repo_id=?2 AND workflow_contract_version=?3",
+		params![id,repo,WORKFLOW_CONTRACT_VERSION], |r| Ok(Generation { id,predecessor:r.get(0)?,commit:crate::ingress::revision(r,1)?,state:crate::review::parsed(r,2)?,carry_basis:crate::review::optional(r,3)? }))).transpose()?;
 	let context = Context {
 		campaign_recipe,
 		target_commit: target,
@@ -197,7 +197,7 @@ pub(super) fn planned<E: From<Error>>(
 		if attempts > 0
 			&& generation.is_some()
 			&& phase == Phase::Survey
-			&& recipe != RecipeDecision::Bootstrap
+			&& !matches!(recipe, RecipeDecision::Bootstrap | RecipeDecision::PrepareSuccessor)
 			&& !has_retry_history(tx, repo, id)?
 		{
 			return Err(invalid());
@@ -205,7 +205,7 @@ pub(super) fn planned<E: From<Error>>(
 	}
 	if let Some(id) = generation {
 		let profile = super::delivery::profile_snapshot(tx, repo, id)?;
-		if recipe != RecipeDecision::Bootstrap {
+		if !matches!(recipe, RecipeDecision::Bootstrap | RecipeDecision::PrepareSuccessor) {
 			let ready:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM generation_manifests m JOIN review_generations g ON g.generation_id=m.generation_id WHERE m.generation_id=?1 AND g.repo_id=?2 AND m.sealed_at IS NOT NULL AND m.received_entry_count=m.expected_entry_count)",params![id,repo],|r|r.get(0))?;
 			if !ready || profile.is_none() {
 				return Err(invalid());
@@ -287,7 +287,11 @@ pub(crate) fn validate_source<E: From<Error>>(
 					)?;
 				},
 				Phase::Survey
-					if plan.generation.is_some() && plan.recipe != RecipeDecision::Bootstrap =>
+					if plan.generation.is_some()
+						&& !matches!(
+							plan.recipe,
+							RecipeDecision::Bootstrap | RecipeDecision::PrepareSuccessor
+						) =>
 				{
 					super::delivery::assignment_snapshot::<E>(
 						tx,

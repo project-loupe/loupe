@@ -7,7 +7,7 @@ use loupe_provenance::{Agent, Db, Worker};
 use rusqlite::{params, Connection, OptionalExtension};
 
 use super::{generation_state, PhaseScope};
-use crate::host_preparation::{Manifest, PublishedProfile};
+use crate::host_preparation::{Manifest, PublishedProfile, SealOutcome};
 use crate::{inventory, Conflict, Error, Result};
 
 fn invalid() -> Error {
@@ -17,7 +17,7 @@ fn limit() -> Error {
 	Error::Conflict(Conflict::InventoryLimit)
 }
 
-fn get(conn: &Connection, generation: i64) -> Result<Option<Manifest>> {
+pub(super) fn get(conn: &Connection, generation: i64) -> Result<Option<Manifest>> {
 	Ok(conn.query_row("SELECT owner_job_id,expected_entry_count,expected_digest,received_entry_count,received_canonical_bytes,sealed_at FROM generation_manifests WHERE generation_id=?1",[generation],|row| {
 		let digest:Vec<u8>=row.get(2)?;
 		Ok(Manifest {generation_id:generation,owner_job_id:row.get(0)?,expected_count:row.get(1)?,digest:digest.try_into().map_err(|_|rusqlite::Error::InvalidQuery)?,digest_hex:crate::ingress::profile::digest(row,2)?,received_count:row.get(3)?,received_bytes:row.get(4)?,sealed_at:row.get(5)?})
@@ -107,8 +107,21 @@ impl PhaseScope<'_, '_> {
 		get(conn, generation)?.ok_or_else(generation_state)
 	}
 
+	/// Seals the manifest and, for a successor, decides its carry basis in
+	/// the same transaction: a carried successor is carried forward and this
+	/// job ends with a receipt; a fresh one continues as its bootstrap.
+	/// `limit_percent` bounds the share of differing paths that may be carried.
+	pub fn seal_manifest(&self, limit_percent: u8) -> Result<(Manifest, SealOutcome)> {
+		let manifest = self.seal_only()?;
+		let outcome = super::seal::decide(self, &manifest, limit_percent)?;
+		Ok((
+			get(self.transaction.conn, manifest.generation_id)?.ok_or_else(generation_state)?,
+			outcome,
+		))
+	}
+
 	/// Stream all original stored members before certifying completeness.
-	pub fn seal_manifest(&self) -> Result<Manifest> {
+	fn seal_only(&self) -> Result<Manifest> {
 		let manifest = self.owned_manifest()?;
 		let generation = manifest.generation_id;
 		let conn = self.transaction.conn;

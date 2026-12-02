@@ -14,6 +14,15 @@ pub struct ReviewPreparation {
 	pub commit: ReviewCommit<Db>,
 	pub profile: Option<crate::generations::FrozenProfile>,
 	pub assignments: Option<Vec<AssignedUnit>>,
+	/// Set while the generation is a successor this job prepares.
+	pub successor: Option<SuccessorSnapshot>,
+}
+/// The predecessor of a successor being prepared, and whether its inventory
+/// is already sealed on a fresh basis, so the job continues as its bootstrap.
+pub struct SuccessorSnapshot {
+	pub predecessor_id: i64,
+	pub predecessor_commit: ReviewCommit<Db>,
+	pub continue_bootstrap: bool,
 }
 pub struct AssignedUnit {
 	pub id: i64,
@@ -48,7 +57,25 @@ impl PhaseScope<'_, '_> {
 		} else {
 			None
 		};
-		Ok(ReviewPreparation { generation_id: generation, commit, profile, assignments })
+		let successor = if self.bootstrap {
+			conn.query_row(
+				"SELECT p.generation_id,p.generation_commit_sha,g.carry_basis IS NOT NULL
+				 FROM review_generations g JOIN review_generations p ON p.generation_id=g.predecessor_generation_id AND p.repo_id=g.repo_id
+				 WHERE g.generation_id=?1 AND g.repo_id=?2 AND g.state='building'",
+				params![generation, self.job.repo_id],
+				|row| {
+					Ok(SuccessorSnapshot {
+						predecessor_id: row.get(0)?,
+						predecessor_commit: crate::ingress::profile::commit(row, 1)?,
+						continue_bootstrap: row.get(2)?,
+					})
+				},
+			)
+			.optional()?
+		} else {
+			None
+		};
+		Ok(ReviewPreparation { generation_id: generation, commit, profile, assignments, successor })
 	}
 
 	fn assignment_snapshot(&self, generation: i64) -> Result<Vec<AssignedUnit>> {

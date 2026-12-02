@@ -47,7 +47,7 @@ fn response_overflow_and_callback_error_roll_back_preparation() {
 			body.0.as_bytes().validate(loupe_proto::review_api::PinTargetRequestDecoder).unwrap();
 		let result = http::transaction(&f.db, &f.worker, &f.headers, 101, 4, |tx| {
 			assert!(matches!(
-				tx.pin_target(&request.commit_sha, &[1; 32], policy)
+				tx.pin_target(&request.commit_sha, None, policy)
 					.expect("fixture pin must succeed before the injected response failure"),
 				loupe_storage::host_preparation::PinOutcome::Prepared(_)
 			));
@@ -83,7 +83,7 @@ fn response_overflow_and_callback_error_roll_back_preparation() {
 			.unwrap();
 		http::transaction(&f.db, &f.worker, &f.headers, 101, 100, |tx| {
 			assert!(matches!(
-				tx.pin_target(&request.commit_sha, &[1; 32], policy)?,
+				tx.pin_target(&request.commit_sha, None, policy)?,
 				loupe_storage::host_preparation::PinOutcome::Prepared(_)
 			));
 			Ok("fits")

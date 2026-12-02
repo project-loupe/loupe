@@ -128,6 +128,7 @@ pub struct ReviewSection {
 	pub survey_token_budget: Option<u64>,
 	pub drilldown_token_budget: Option<u64>,
 	pub verify_token_budget: Option<u64>,
+	pub carry_change_limit_percent: Option<u8>,
 }
 
 // debug-ok: the optional socket address is deployment endpoint metadata.

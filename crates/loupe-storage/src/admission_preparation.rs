@@ -85,6 +85,11 @@ pub(crate) fn create_preparation(
 			{
 				"bootstrap"
 			},
+			Some((state, Some(_)))
+				if state == "building" && campaign.recipe == campaigns::Recipe::Incremental =>
+			{
+				"prepare_successor"
+			},
 			_ => return Err(Error::Conflict(Conflict::GenerationState)),
 		}
 	} else {
@@ -107,7 +112,7 @@ pub(crate) fn create_preparation(
 		},
 		now,
 	)?;
-	if campaign.generation_id.is_some() && recipe != "bootstrap" {
+	if campaign.generation_id.is_some() && !matches!(recipe, "bootstrap" | "prepare_successor") {
 		// Reuse the already published seal/profile; never create or republish it.
 		review_intents::job_context(tx, scope.repo_id, id)?;
 	}

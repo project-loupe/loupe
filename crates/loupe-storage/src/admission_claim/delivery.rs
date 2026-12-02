@@ -7,7 +7,7 @@ use loupe_core::text::policy::{
 use loupe_core::text::{BoundedText, SourceRef};
 use loupe_core::{JobKind, Severity, WORKFLOW_CONTRACT_VERSION};
 use loupe_provenance::{Agent, Db};
-use rusqlite::{params, Connection, Transaction};
+use rusqlite::{params, Connection, OptionalExtension, Transaction};
 
 use super::validation::{self, invalid, Failure, Planned, Result};
 use super::{CallbackError, RecipeDecision, RecipeInput};
@@ -27,6 +27,8 @@ pub struct PhaseDelivery {
 	pub recipe: RecipeDecision,
 	pub policy: crate::admission_policy::CampaignPolicyV2,
 	pub generation: Option<(i64, ReviewCommit<Db>)>,
+	/// The repository's active generation, named to a preparation job.
+	pub baseline: Option<(i64, ReviewCommit<Db>)>,
 	pub profile: Option<crate::generations::FrozenProfile>,
 	pub subject: PhaseSubject,
 }
@@ -232,7 +234,11 @@ pub(super) fn snapshot<E: From<Error>>(
 			plan.generation.map(|id| profile_snapshot(tx, plan.repo, id)).transpose()?.flatten();
 		let subject = match plan.phase {
 			Phase::Survey => PhaseSubject::Survey(
-				if plan.recipe == RecipeDecision::Bootstrap || plan.generation.is_none() {
+				if matches!(
+					plan.recipe,
+					RecipeDecision::Bootstrap | RecipeDecision::PrepareSuccessor
+				) || plan.generation.is_none()
+				{
 					Vec::new()
 				} else {
 					assignment_snapshot(
@@ -250,8 +256,21 @@ pub(super) fn snapshot<E: From<Error>>(
 				finding_snapshot(tx, job.target_finding_id.ok_or_else(invalid)?, &plan)?
 			},
 		};
+		let baseline = if plan.recipe == RecipeDecision::PrepareSuccessor
+			|| (plan.recipe == RecipeDecision::Incremental && plan.generation.is_none())
+		{
+			tx.query_row(
+				"SELECT generation_id,generation_commit_sha FROM review_generations WHERE repo_id=?1 AND state='active'",
+				[plan.repo],
+				|r| Ok((r.get(0)?, crate::ingress::profile::commit(r, 1)?)),
+			)
+			.optional()?
+		} else {
+			None
+		};
 		Some(PhaseDelivery {
 			recipe: plan.recipe,
+			baseline,
 			policy: crate::admission::load_policy_raw(tx, plan.repo, plan.campaign)?,
 			generation,
 			profile,

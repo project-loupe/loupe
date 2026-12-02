@@ -311,7 +311,7 @@ fn open_next(f: &Fixture) {
 }
 
 #[tokio::test]
-async fn public_incremental_pin_initializes_empty_batch_and_holds_future_successor() {
+async fn public_incremental_pin_initializes_empty_batch_and_prepares_a_successor() {
 	let f = memory(ReviewPolicy::default());
 	let mut maintenance = campaign::Maintenance::default();
 	let survey = bootstrap(&f).await;
@@ -336,9 +336,13 @@ async fn public_incremental_pin_initializes_empty_batch_and_holds_future_success
 	open_next(&f);
 	let preparation = phase(&f, 2, "review:survey:v1").await;
 	let input = json!({"protocol_version":4,"commit_sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","baseline_ancestry":"none"});
+	let lease = serde_json::to_value(&preparation.payload).unwrap();
+	assert_eq!(lease["context"]["recipe"], "resolve_target");
+	assert_eq!(lease["context"]["baseline"]["commit_sha"], scope["generation"]["commit_sha"]);
 	let held = post(&f, 2, &preparation, "pin-target", input.clone()).await;
-	assert_eq!(held["outcome"], "deferred");
-	assert_eq!(held["receipt"]["reason"], "unsupported_recipe");
+	assert_eq!(held["outcome"], "prepared");
+	assert_eq!(held["successor"]["mode"], "upload");
+	assert_eq!(held["successor"]["predecessor"], scope["generation"]);
 	assert_eq!(post(&f, 2, &preparation, "pin-target", input).await, held);
 	assert_eq!(
 		call(
@@ -350,7 +354,8 @@ async fn public_incremental_pin_initializes_empty_batch_and_holds_future_success
 		)
 		.await
 		.0,
-		StatusCode::FORBIDDEN
+		StatusCode::CONFLICT,
+		"a successor publishes no profile before its inventory is sealed"
 	);
 	assert!(claim(&f, 0, &[], &["review:survey:v1", "review:drilldown:v1", "review:verify:v1"])
 		.await
@@ -358,6 +363,19 @@ async fn public_incremental_pin_initializes_empty_batch_and_holds_future_success
 	assert_eq!(scalar(&f, "SELECT COUNT(*) FROM jobs"), 3);
 	assert_eq!(scalar(&f, "SELECT COUNT(*) FROM review_generations WHERE state='active'"), 1);
 	assert_eq!(scalar(&f, "SELECT COUNT(*) FROM review_generations WHERE state='building' AND predecessor_generation_id IS NOT NULL"), 1);
+	f.offline
+		.external_corruption(|conn| {
+			conn.execute("UPDATE jobs SET state='queued',worker_id=NULL,lease_expires_at=NULL,job_capability_hash=NULL WHERE id=?1", [preparation.job_id])?;
+			Ok(())
+		})
+		.unwrap();
+	let retry = phase(&f, 2, "review:survey:v1").await;
+	assert_eq!(retry.job_id, preparation.job_id, "the preparation is retried");
+	let lease = serde_json::to_value(&retry.payload).unwrap();
+	assert_eq!(lease["context"]["recipe"], "resolve_target");
+	assert_eq!(lease["context"]["target"]["kind"], "pinned", "{lease}");
+	assert_eq!(lease["context"]["target"]["generation"], held["generation"]);
+	assert_eq!(lease["context"]["baseline"], scope["generation"]);
 }
 
 #[tokio::test]

@@ -38,6 +38,9 @@ pub struct ReviewPolicy {
 	pub survey_token_budget: Option<u64>,
 	pub drilldown_token_budget: Option<u64>,
 	pub verify_token_budget: Option<u64>,
+	/// A successor whose inventory differs from its predecessor's in more
+	/// than this share of paths is reviewed fresh instead of carried.
+	pub carry_change_limit_percent: u8,
 }
 impl Default for ReviewPolicy {
 	fn default() -> Self {
@@ -74,6 +77,7 @@ impl Default for ReviewPolicy {
 			survey_token_budget: None,
 			drilldown_token_budget: None,
 			verify_token_budget: None,
+			carry_change_limit_percent: 10,
 		}
 	}
 }
@@ -258,6 +262,10 @@ impl ReviewPolicy {
 		require(
 			self.verify_token_budget.is_none_or(|n| n > 0 && n <= i64::MAX as u64),
 			"verify_token_budget must be positive and fit a SQLite integer when set",
+		);
+		require(
+			self.carry_change_limit_percent <= 100,
+			"carry_change_limit_percent must be at most 100",
 		);
 		if violations.is_empty() {
 			Ok(())
@@ -444,6 +452,9 @@ impl crate::config::ReviewSection {
 			survey_token_budget: self.survey_token_budget.or(defaults.survey_token_budget),
 			drilldown_token_budget: self.drilldown_token_budget.or(defaults.drilldown_token_budget),
 			verify_token_budget: self.verify_token_budget.or(defaults.verify_token_budget),
+			carry_change_limit_percent: self
+				.carry_change_limit_percent
+				.unwrap_or(defaults.carry_change_limit_percent),
 		};
 		policy.validate_v2()?;
 		Ok(policy)

@@ -67,6 +67,6 @@ pub fn legacy_clone_url(url: &str) -> Option<(String, String, String)> {
 }
 
 pub use crate::review::authority::support::{
-	supported as review_recipe_supported, Access, CampaignRecipe, GenerationFacts, GenerationState,
-	RecipeKind, SupportFacts,
+	supported as review_recipe_supported, Access, CampaignRecipe, CarryBasis, GenerationFacts,
+	GenerationState, RecipeKind, SupportFacts,
 };

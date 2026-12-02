@@ -6,6 +6,7 @@ use loupe_provenance::Worker;
 use rusqlite::params;
 
 use super::*;
+use crate::generations::Ancestry;
 use crate::jobs::LeaseIdentity;
 use crate::review_authority::{with_phase_transaction, Access, Context, Phase, PolicyDecision};
 use crate::secrets::MasterKey;
@@ -18,7 +19,11 @@ fn identity() -> LeaseIdentity<'static> {
 	LeaseIdentity { job_id: 101, worker_id: 1, capability_hash: &CAP }
 }
 fn policy(_: Phase, _: Access, context: &Context) -> Result<Option<PolicyDecision>> {
-	Ok(Some(if context.campaign_recipe == crate::campaigns::Recipe::Bootstrap {
+	let successor = context
+		.generation
+		.as_ref()
+		.is_some_and(|g| g.predecessor.is_some() && g.state == crate::generations::State::Building);
+	Ok(Some(if context.campaign_recipe == crate::campaigns::Recipe::Bootstrap || successor {
 		PolicyDecision::Bootstrap
 	} else {
 		PolicyDecision::Ordinary
@@ -52,10 +57,7 @@ fn prepare_at(db: &Db, identity: LeaseIdentity<'_>, now: i64) -> Result<()> {
 		identity,
 		|| now,
 		|tx| {
-			assert!(matches!(
-				tx.pin_target(&commit(SHA), &[3; 32], policy)?,
-				PinOutcome::Prepared(_)
-			));
+			assert!(matches!(tx.pin_target(&commit(SHA), None, policy)?, PinOutcome::Prepared(_)));
 			Ok(())
 		},
 	)
@@ -105,7 +107,7 @@ fn ingest(db: &Db, entries: &[ManifestEntry<Worker>]) {
 	host(db, |scope| {
 		scope.declare_manifest(entries.len() as u64, &digest(entries))?;
 		scope.upload_manifest(0, entries)?;
-		scope.seal_manifest()?;
+		scope.seal_manifest(10).map(|(manifest, _)| manifest)?;
 		Ok(())
 	})
 	.unwrap();
@@ -167,10 +169,7 @@ fn ordinary_pin_initializes_exact_batch_once_before_returning_scope() {
 			identity(),
 			|| 10,
 			|tx| {
-				let PinOutcome::Prepared(scope) = tx.pin_target(&commit(SHA), &[3; 32], policy)?
-				else {
-					panic!("ordinary checkout must prepare")
-				};
+				let PinOutcome::Prepared(scope) = tx.pin_target(&commit(SHA), None, policy)?;
 				assert!(
 					scope.survey_unit(31, 4)?,
 					"ordinary pin must assign the batch before returning its scope"
@@ -231,11 +230,9 @@ fn response_callback_errors_roll_back_host_publication_and_new_successor() {
 		identity(),
 		|| 10,
 		|tx| {
-			let PinOutcome::Prepared(scope) = tx.pin_target(&commit(SHA), &[3; 32], policy)? else {
-				panic!("bootstrap prepares")
-			};
+			let PinOutcome::Prepared(scope) = tx.pin_target(&commit(SHA), None, policy)?;
 			scope.declare_manifest(0, &digest(&[]))?;
-			scope.seal_manifest()?;
+			scope.seal_manifest(10).map(|(manifest, _)| manifest)?;
 			scope.publish_profile(&crate::test_support::json("{}").unwrap())?;
 			Err(CallbackError::Render)
 		},
@@ -259,10 +256,9 @@ fn response_callback_errors_roll_back_host_publication_and_new_successor() {
 		identity(),
 		|| 10,
 		|tx| {
-			assert!(matches!(
-				tx.pin_target(&commit(&"33".repeat(20)), &[3; 32], policy)?,
-				PinOutcome::Deferred { .. }
-			));
+			let PinOutcome::Prepared(scope) =
+				tx.pin_target(&commit(&"33".repeat(20)), None, policy)?;
+			assert!(scope.preparation_snapshot()?.successor.is_some());
 			Err(CallbackError::Render)
 		},
 	);
@@ -291,7 +287,7 @@ fn confirmation_is_shared_by_child_phases_and_keeps_exact_attempt_binding() {
 			&db,
 			identity(),
 			|| 10,
-			|tx| tx.pin_target(&commit(&"33".repeat(20)), &[3; 32], policy).map(|_| ())
+			|tx| tx.pin_target(&commit(&"33".repeat(20)), None, policy).map(|_| ())
 		)
 		.is_err());
 		prepare(&db);
@@ -335,10 +331,7 @@ fn confirmation_is_shared_by_child_phases_and_keeps_exact_attempt_binding() {
 						context
 					))?
 					.is_none());
-				let PinOutcome::Prepared(scope) = tx.pin_target(&commit(SHA), &[3; 32], policy)?
-				else {
-					panic!("child checkout must prepare")
-				};
+				let PinOutcome::Prepared(scope) = tx.pin_target(&commit(SHA), None, policy)?;
 				assert_eq!(scope.job().phase, phase);
 				assert_eq!(scope.assigned_lead(41)?, phase == Phase::Drilldown);
 				assert_eq!(scope.assigned_finding(51)?, phase == Phase::Verify);
@@ -359,104 +352,88 @@ fn successor(db: &Db, prior: Option<&str>) {
 		Ok(())
 	}).unwrap();
 }
-fn defer(db: &Db) -> Result<()> {
+fn pin_successor(db: &Db) -> Result<()> {
 	with_phase_transaction(
 		db,
 		identity(),
 		|| 10,
 		|tx| {
-			let PinOutcome::Deferred { receipt, commit } =
-				tx.pin_target(&commit(&"33".repeat(20)), &[3; 32], policy)?
-			else {
-				panic!("successor must defer")
-			};
-			assert_eq!(receipt.terminal_reason.expose(), "unsupported_recipe");
-			assert_eq!(commit.expose(), "33".repeat(20));
+			let PinOutcome::Prepared(scope) =
+				tx.pin_target(&commit(&"33".repeat(20)), Some(Ancestry::Descendant), policy)?;
+			let snapshot = scope.preparation_snapshot()?;
+			assert_eq!(snapshot.generation_id, 12);
+			assert_eq!(snapshot.commit.expose(), "33".repeat(20));
+			let successor = snapshot.successor.expect("a successor to prepare");
+			assert_eq!(successor.predecessor_id, 11);
+			assert!(!successor.continue_bootstrap);
+			assert!(snapshot.profile.is_none() && snapshot.assignments.is_none());
 			Ok(())
 		},
 	)
 }
 
 #[test]
-fn successor_deferral_preserves_prior_state_and_replays_after_generation_purge() {
+fn a_successor_pin_resumes_the_building_successor_for_preparation() {
 	let db = fixture();
 	successor(
 		&db,
 		Some(r#"{"prior":{"unknown":true},"triggers":[1],"unsupported_review":{"replace":true}}"#),
 	);
-	defer(&db).unwrap();
+	pin_successor(&db).unwrap();
 	db.with_conn(|conn| {
-		let raw:String=conn.query_row("SELECT pending_follow_up FROM review_generations WHERE generation_id=12",[],|row|row.get(0))?;
-		let follow:serde_json::Value=serde_json::from_str(&raw).unwrap();
-		assert_eq!(follow["prior"]["unknown"],true);
-		assert_eq!(follow["triggers"],serde_json::json!([1]));
-		assert_eq!(follow["unsupported_review"]["requested_ref"],"refs/heads/requested");
-		assert!(follow["unsupported_review"].get("replace").is_none());
-		assert_eq!(conn.query_row("SELECT state,terminal_reason FROM review_campaigns WHERE campaign_id=1",[],|row|Ok((row.get::<_,String>(0)?,row.get::<_,String>(1)?)))?,("finished".to_owned(),"unsupported_recipe".to_owned()));
-		assert!(conn.query_row("SELECT state='cancelled' AND job_capability_hash IS NULL AND lease_expires_at IS NULL AND prepared_at IS NULL FROM jobs WHERE id=101",[],|row|row.get::<_,bool>(0))?);
-		conn.execute_batch("DELETE FROM review_generations WHERE generation_id=12;
-		 UPDATE jobs SET recipe=x'ff',head_sha=x'ff',workflow_contract_version=x'ff',hard_deadline_at=x'ff' WHERE id=101;
-		 UPDATE review_campaigns SET effective_policy=x'ff',target_commit_sha=x'ff' WHERE campaign_id=1;")?;
+		assert_eq!(conn.query_row("SELECT state,predecessor_ancestry,pending_follow_up FROM review_generations WHERE generation_id=12",[],|row|Ok((row.get::<_,String>(0)?,row.get::<_,String>(1)?,row.get::<_,String>(2)?)))?,("building".to_owned(),"descendant".to_owned(),r#"{"prior":{"unknown":true},"triggers":[1],"unsupported_review":{"replace":true}}"#.to_owned()));
+		assert_eq!(conn.query_row("SELECT state,generation_id FROM review_campaigns WHERE campaign_id=1",[],|row|Ok((row.get::<_,String>(0)?,row.get::<_,i64>(1)?)))?,("active".to_owned(),12));
+		assert!(conn.query_row("SELECT state='leased' AND generation_id=12 AND job_capability_hash IS NOT NULL AND prepared_at=10 AND json_extract(recipe,'$.recipe')='prepare_successor' FROM jobs WHERE id=101",[],|row|row.get::<_,bool>(0))?);
+		assert_eq!(conn.query_row("SELECT COUNT(*) FROM job_terminal_receipts",[],|row|row.get::<_,i64>(0))?,0);
 		Ok(())
 	}).unwrap();
+	pin_successor(&db).unwrap();
 	with_phase_transaction(
 		&db,
 		identity(),
-		|| i64::MAX,
+		|| 10,
 		|tx| {
-			let PinReplay::Receipt { receipt, commit: resolved } =
-				tx.replay_pin_target(&commit(&"33".repeat(20)), &[3; 32])?
-			else {
-				panic!("exact terminal replay must survive purged live context")
-			};
-			assert_eq!(resolved.expose(), "33".repeat(20));
-			let audit: serde_json::Value =
-				serde_json::from_str(receipt.effective_recipe.expose()).unwrap();
-			assert_eq!(audit["requested_ref"], "refs/heads/requested");
-			assert_eq!(audit["resolved_commit"], resolved.expose());
 			assert!(matches!(
-				tx.replay_pin_target(&commit(&"33".repeat(20)), &[4; 32])?,
-				PinReplay::Reject(crate::terminal_receipt::Reject::WrongDigest)
+				tx.replay_pin_target(&commit(&"33".repeat(20)), &[3; 32])?,
+				PinReplay::Reject(crate::terminal_receipt::Reject::Denied)
 			));
 			Ok::<_, Error>(())
 		},
 	)
 	.unwrap();
-	for identity in [
-		LeaseIdentity { worker_id: 2, ..identity() },
-		LeaseIdentity { capability_hash: &[8; 32], ..identity() },
-	] {
-		with_phase_transaction(
-			&db,
-			identity,
-			|| i64::MAX,
-			|tx| {
-				assert!(matches!(
-					tx.replay_pin_target(&commit(&"33".repeat(20)), &[4; 32])?,
-					PinReplay::Reject(crate::terminal_receipt::Reject::Denied)
-				));
-				Ok::<_, Error>(())
-			},
-		)
-		.unwrap();
-	}
 }
 
 #[test]
-fn invalid_or_oversized_successor_composition_rolls_back_every_mutation() {
-	let large = serde_json::json!({"prior":"p".repeat(65400)}).to_string();
-	for prior in ["[]", large.as_str()] {
-		let db = fixture();
-		successor(&db, Some(prior));
-		assert!(defer(&db).is_err(), "invalid or aggregate-oversized follow-up must fail");
-		db.with_conn(|conn| {
-			assert!(conn.query_row("SELECT generation_id IS NULL AND state='leased' AND job_capability_hash IS NOT NULL AND finished_at IS NULL FROM jobs WHERE id=101",[],|row|row.get::<_,bool>(0))?);
-			assert!(conn.query_row("SELECT generation_id IS NULL AND state='active' AND target_commit_sha='refs/heads/requested' FROM review_campaigns WHERE campaign_id=1",[],|row|row.get::<_,bool>(0))?);
-			assert_eq!(conn.query_row("SELECT pending_follow_up FROM review_generations WHERE generation_id=12",[],|row|row.get::<_,String>(0))?,prior);
-			assert_eq!(conn.query_row("SELECT COUNT(*) FROM job_terminal_receipts",[],|row|row.get::<_,i64>(0))?,0);
-			Ok(())
-		}).unwrap();
-	}
+fn a_successor_pin_abandons_building_generations_of_other_commits() {
+	let db = fixture();
+	successor(&db, None);
+	db.with_conn(|conn| {
+		conn.execute(
+			"UPDATE review_generations SET generation_commit_sha=?1 WHERE generation_id=12",
+			["44".repeat(20)],
+		)?;
+		Ok(())
+	})
+	.unwrap();
+	with_phase_transaction(
+		&db,
+		identity(),
+		|| 10,
+		|tx| {
+			let PinOutcome::Prepared(scope) =
+				tx.pin_target(&commit(&"33".repeat(20)), None, policy)?;
+			let snapshot = scope.preparation_snapshot()?;
+			assert!(snapshot.generation_id > 12);
+			assert_eq!(snapshot.successor.map(|s| s.predecessor_id), Some(11));
+			Ok::<_, Error>(())
+		},
+	)
+	.unwrap();
+	db.with_conn(|conn| {
+		assert_eq!(conn.query_row("SELECT state,retired_reason FROM review_generations WHERE generation_id=12",[],|row|Ok((row.get::<_,String>(0)?,row.get::<_,String>(1)?)))?,("retired".to_owned(),"abandoned successor".to_owned()));
+		assert_eq!(conn.query_row("SELECT predecessor_ancestry FROM review_generations WHERE repo_id=1 ORDER BY generation_id DESC LIMIT 1",[],|row|row.get::<_,String>(0))?,"unknown");
+		Ok(())
+	}).unwrap();
 }
 
 #[test]
@@ -468,7 +445,7 @@ fn pin_checks_post_resolution_policy_and_rolls_back_confirmation_on_rejection() 
 		identity(),
 		|| 10,
 		|tx| {
-			tx.pin_target(&commit(SHA), &[3; 32], |phase, access, context| {
+			tx.pin_target(&commit(SHA), None, |phase, access, context| {
 				calls.borrow_mut().push((phase, access));
 				if access == Access::Checkout {
 					policy(phase, access, context)
@@ -502,7 +479,7 @@ fn confirmation_is_exact_attempt_bound_and_keeps_first_confirmation_time() {
 		&db,
 		identity(),
 		|| 10,
-		|tx| tx.pin_target(&commit(&"33".repeat(20)), &[3; 32], policy).map(|_| ())
+		|tx| tx.pin_target(&commit(&"33".repeat(20)), None, policy).map(|_| ())
 	)
 	.is_err());
 	prepare(&db);
@@ -575,19 +552,23 @@ fn lossless_multichunk_manifest_replays_and_survives_restart() {
 		Ok(())
 	})
 	.unwrap();
-	assert!(host(&db, |scope| scope.seal_manifest()).is_err());
+	assert!(host(&db, |scope| scope.seal_manifest(10).map(|(manifest, _)| manifest)).is_err());
 	drop(db);
 	let db = Db::open(&path, &key).unwrap();
 	let sealed = host(&db, |scope| {
 		assert_eq!(scope.declare_manifest(4, &digest(&entries))?.received_count, 2);
 		assert_eq!(scope.upload_manifest(0, &entries[..2])?.received_count, 2);
 		scope.upload_manifest(2, &entries[2..])?;
-		scope.seal_manifest()
+		scope.seal_manifest(10).map(|(manifest, _)| manifest)
 	})
 	.unwrap();
 	assert_eq!(sealed.received_count, 4);
 	assert_eq!(sealed.digest, digest(&entries));
-	assert_eq!(host_at(&db, identity(), 11, |scope| scope.seal_manifest()).unwrap(), sealed);
+	assert_eq!(
+		host_at(&db, identity(), 11, |scope| scope.seal_manifest(10).map(|(manifest, _)| manifest))
+			.unwrap(),
+		sealed
+	);
 	assert_eq!(host(&db, |scope| scope.upload_manifest(0, &entries)).unwrap(), sealed);
 	let rows = inventory(&db);
 	assert_eq!(rows.len(), 4);
@@ -622,7 +603,7 @@ fn descriptor_prefix_and_sealed_membership_are_immutable() {
 	);
 	host(&db, |scope| {
 		scope.upload_manifest(1, &entries[1..])?;
-		scope.seal_manifest()
+		scope.seal_manifest(10).map(|(manifest, _)| manifest)
 	})
 	.unwrap();
 	assert!(host(&db, |scope| scope
@@ -676,7 +657,7 @@ fn owner_transfer_requires_terminal_owner_and_preserves_prefix() {
 		assert_eq!(transferred.owner_job_id, Some(102));
 		assert_eq!(transferred.received_count, 1);
 		scope.upload_manifest(1, &entries[1..])?;
-		scope.seal_manifest()?;
+		scope.seal_manifest(10).map(|(manifest, _)| manifest)?;
 		Ok(())
 	})
 	.unwrap();
@@ -764,7 +745,7 @@ fn historical_conflicts_roll_back_partial_chunk_and_unaccounted_sources_block_se
 	.unwrap();
 	host(&db, |scope| scope.upload_manifest(0, &entries)).unwrap();
 	db.with_conn(|conn| {conn.execute("INSERT INTO generation_inventory(generation_id,path,source_path,entry_kind,created_at) VALUES(11,'missing','missing','tracked',0)",[])?;Ok(())}).unwrap();
-	assert!(host(&db, |scope| scope.seal_manifest()).is_err());
+	assert!(host(&db, |scope| scope.seal_manifest(10).map(|(manifest, _)| manifest)).is_err());
 	assert!(host(&db, |scope| scope.declare_manifest(2, &digest(&entries)))
 		.unwrap()
 		.sealed_at
@@ -792,7 +773,10 @@ fn seal_checks_digest_counters_and_contiguous_positions() {
 			Ok(())
 		})
 		.unwrap();
-		assert!(host(&db, |scope| scope.seal_manifest()).is_err(), "must detect {corruption}");
+		assert!(
+			host(&db, |scope| scope.seal_manifest(10).map(|(manifest, _)| manifest)).is_err(),
+			"must detect {corruption}"
+		);
 		db.with_conn(|conn| {
 			assert!(conn.query_row(
 				"SELECT sealed_at IS NULL FROM generation_manifests WHERE generation_id=11",
@@ -892,7 +876,7 @@ fn missing_manifest_is_a_generation_state_conflict() {
 	);
 	assert!(
 		matches!(
-			host(&db, |scope| scope.seal_manifest()),
+			host(&db, |scope| scope.seal_manifest(10).map(|(manifest, _)| manifest)),
 			Err(Error::Conflict(crate::Conflict::GenerationState))
 		),
 		"seal before declare must be a state conflict"
@@ -994,7 +978,7 @@ fn empty_manifest_and_immutable_profile_replay_across_execution_attempts() {
 		crate::test_support::json(r#"{"languages":["rust"]}"#).unwrap();
 	host(&db, |scope| scope.declare_manifest(0, &digest(&[]))).unwrap();
 	assert!(host(&db, |scope| scope.publish_profile(&profile)).is_err());
-	host(&db, |scope| scope.seal_manifest()).unwrap();
+	host(&db, |scope| scope.seal_manifest(10).map(|(manifest, _)| manifest)).unwrap();
 	// A fresh modern publication writes its content designation explicitly.
 	db.with_conn(|conn| {
 		conn.execute(
@@ -1066,7 +1050,7 @@ fn seal_and_competing_changed_upload_serialize_without_mutating_membership() {
 		host(&second, |scope| scope.upload_manifest(0, &[entry(b"b")])).is_err()
 	});
 	barrier.wait();
-	host(&db, |scope| scope.seal_manifest()).unwrap();
+	host(&db, |scope| scope.seal_manifest(10).map(|(manifest, _)| manifest)).unwrap();
 	assert!(worker.join().unwrap());
 	assert_eq!(inventory(&db)[0].path.raw_bytes(), Some(b"a".as_slice()));
 }

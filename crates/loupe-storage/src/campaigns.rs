@@ -348,11 +348,6 @@ pub fn finish<S: Source>(
 	scope.require_operator()?;
 	finish_with_reason(scope, id, summary, reason.expose(), now)
 }
-/// Closed phase-host outcome after cancelling the last live campaign job.
-pub(crate) fn finish_unsupported(tx: &Connection, repo: i64, id: i64, now: i64) -> Result<()> {
-	let summary = summarize_raw(tx, repo, id)?;
-	changed(tx.execute("UPDATE review_campaigns SET state='finished',terminal_reason='unsupported_recipe',coverage_at_finish=?2,terminal_counts=?3,finished_at=?4 WHERE campaign_id=?1 AND repo_id=?5 AND state='active'",params![id,summary.coverage.as_str(),summary.counts.expose(),now,repo])?,Conflict::CampaignState)
-}
 
 /// Scheduler outcomes are closed host facts, not attributed input text.
 // debug-ok: completion reasons are closed host scheduling outcomes.

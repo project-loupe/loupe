@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use loupe_core::text::policy::{Reason, RevisionText};
 use loupe_core::text::BoundedText;
 pub use loupe_core::ReviewIntent as KindHint;
-use loupe_core::{FollowUpTrigger, JobKind, JobState, PendingFollowUp, WORKFLOW_CONTRACT_VERSION};
+use loupe_core::{FollowUpTrigger, JobKind, JobState, PendingFollowUp};
 use loupe_provenance::Source;
 use rusqlite::{params, OptionalExtension};
 
@@ -102,18 +102,13 @@ pub fn open<S: Source>(
 		"SELECT generation_commit_sha FROM review_generations WHERE repo_id=?1 AND state='active'",
 		[scope.repo_id], |r| crate::ingress::revision(r,0),
 	).optional()?;
-	let known_successor = if let RequestedRef::Pinned(sha) = new.requested_ref {
-		if !is_commit_sha(sha.expose()) {
-			return Err(loupe_core::text::Error::new(
-				"commit_sha",
-				loupe_core::text::Rule::Identifier,
-			)
-			.into());
-		}
-		baseline.as_ref().is_some_and(|old| old.expose() != sha.expose())
-	} else {
-		false
-	};
+	if let RequestedRef::Pinned(sha) = new.requested_ref
+		&& !is_commit_sha(sha.expose())
+	{
+		return Err(
+			loupe_core::text::Error::new("commit_sha", loupe_core::text::Rule::Identifier).into()
+		);
+	}
 	let initial = if baseline.is_none() {
 		campaigns::Recipe::Bootstrap
 	} else if new.kind_hint == KindHint::FullReview {
@@ -140,7 +135,7 @@ pub fn open<S: Source>(
 		},
 		now,
 	)?;
-	if initial == campaigns::Recipe::Reconciliation || known_successor {
+	if initial == campaigns::Recipe::Reconciliation {
 		let summary = campaigns::summarize(scope, campaign_id)?;
 		campaigns::finish_scheduled(
 			scope,
@@ -195,45 +190,14 @@ pub fn pin<S: Source>(
 			Err(Error::Conflict(Conflict::CampaignPinned))
 		};
 	}
-	let generations = generations::list_for_repo(scope)?;
-	let active = generations.iter().find(|g| g.state == generations::State::Active);
-	let existing = active.and_then(|g| {
-		if g.commit_sha.expose() == sha.expose()
-			&& g.workflow_contract_version == WORKFLOW_CONTRACT_VERSION
-		{
-			Some(g.generation_id)
-		} else if g.commit_sha.expose() != sha.expose() {
-			generations
-				.iter()
-				.find(|s| {
-					s.state == generations::State::Building
-						&& s.commit_sha.expose() == sha.expose()
-						&& s.workflow_contract_version == WORKFLOW_CONTRACT_VERSION
-						&& s.predecessor_generation_id == Some(g.generation_id)
-				})
-				.map(|s| s.generation_id)
-		} else {
-			None
-		}
-	});
-	let generation_id = if let Some(existing) = existing {
-		existing
-	} else {
-		if active.is_none() {
-			for g in generations.iter().filter(|g| g.state == generations::State::Building) {
-				generations::abandon_superseded_bootstrap(scope, g.generation_id, now)?;
-			}
-		}
-		generations::create(
-			scope,
-			&generations::NewGeneration {
-				predecessor_generation_id: active.map(|g| g.generation_id),
-				commit_sha: sha,
-				workflow_contract_version: WORKFLOW_CONTRACT_VERSION,
-			},
-			now,
-		)?
-	};
+	let choice = generations::choose_raw(
+		tx,
+		scope.repo_id,
+		sha.expose(),
+		campaign.fresh_reason.is_some(),
+		now,
+	)?;
+	let generation_id = choice.generation;
 	tx.execute(
 		"UPDATE review_campaigns SET target_commit_sha=?2,generation_id=?3 WHERE campaign_id=?1 AND repo_id=?4",
 		params![campaign_id, sha.expose(), generation_id, scope.repo_id],
@@ -242,7 +206,15 @@ pub fn pin<S: Source>(
 		"UPDATE jobs SET generation_id=?2 WHERE id=?1 AND repo_id=?3",
 		params![job_id, generation_id, scope.repo_id],
 	)?;
-	if job.state == JobState::Queued && active.is_some_and(|g| g.generation_id == generation_id) {
+	let active: bool = tx.query_row(
+		"SELECT state='active' FROM review_generations WHERE generation_id=?1",
+		[generation_id],
+		|r| r.get(0),
+	)?;
+	if !crate::review_authority::prepare_successor_raw(tx, scope.repo_id, job_id, generation_id)?
+		&& job.state == JobState::Queued
+		&& active
+	{
 		crate::review_intents::job_context(tx, scope.repo_id, job_id)?;
 	}
 	Ok(generation_id)

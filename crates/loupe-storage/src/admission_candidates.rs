@@ -209,7 +209,7 @@ WITH active AS (
  SELECT q.*,c.state AS campaign_state,c.deadline_at,c.recipe AS campaign_recipe,
  c.target_commit_sha,c.generation_id AS campaign_generation,c.version,c.max_attempts,
  c.job_cap,c.urgent_cap,c.verify_cap,s.general_spent,s.urgent_spent,s.verification_spent,
- g.state AS generation_state,g.predecessor_generation_id,g.generation_commit_sha,
+ g.state AS generation_state,g.predecessor_generation_id,g.generation_commit_sha,g.carry_basis,
  g.generated_profile IS NOT NULL AND g.generated_profile_digest IS NOT NULL AND g.profile_version>0
  AND EXISTS(SELECT 1 FROM generation_manifests m WHERE m.generation_id=g.generation_id AND m.sealed_at IS NOT NULL AND m.received_entry_count=m.expected_entry_count) AS ready,
  CASE WHEN json_valid(q.recipe) THEN json_extract(q.recipe,'$.recipe') END AS survey_recipe,
@@ -245,12 +245,15 @@ WITH active AS (
  AND CASE
  WHEN source=0 AND kind='survey' THEN CASE
  WHEN survey_recipe IN('reconciliation','corroboration') THEN 0
- WHEN survey_recipe='bootstrap' THEN campaign_recipe='bootstrap' AND (generation_id IS NULL OR (generation_state='building' AND predecessor_generation_id IS NULL))
+ WHEN survey_recipe='bootstrap' THEN (campaign_recipe='bootstrap' AND (generation_id IS NULL OR (generation_state='building' AND predecessor_generation_id IS NULL)))
+ OR (campaign_recipe='incremental' AND generation_state='building' AND predecessor_generation_id IS NOT NULL AND carry_basis IS NOT NULL AND carry_basis<>'carried')
+ WHEN survey_recipe='prepare_successor' THEN campaign_recipe='incremental' AND generation_state='building' AND predecessor_generation_id IS NOT NULL AND carry_basis IS NULL AND generation_commit_sha=target_commit_sha
  WHEN survey_recipe='incremental' THEN campaign_recipe='incremental' AND (generation_id IS NULL OR (generation_state='active' AND generation_commit_sha=target_commit_sha AND ready))
  WHEN survey_recipe='coverage' THEN generation_state='active' AND generation_commit_sha=target_commit_sha AND ready
  ELSE 1 END
  WHEN kind IN('drilldown','verify') THEN ready AND generation_commit_sha=target_commit_sha
- AND (generation_state='active' OR (generation_state='building' AND predecessor_generation_id IS NULL AND campaign_recipe='bootstrap'))
+ AND (generation_state='active' OR (generation_state='building' AND ((predecessor_generation_id IS NULL AND campaign_recipe='bootstrap')
+ OR (predecessor_generation_id IS NOT NULL AND campaign_recipe='incremental' AND carry_basis IS NOT NULL AND carry_basis<>'carried'))))
  ELSE ready AND generation_state='active' AND generation_commit_sha=target_commit_sha END
  )
 ), ranked AS (

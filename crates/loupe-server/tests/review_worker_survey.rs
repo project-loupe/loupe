@@ -427,7 +427,7 @@ async fn a_refused_reference_keeps_the_agent_running() {
 }
 
 #[tokio::test]
-async fn a_deferred_pin_ends_the_job_without_further_calls() {
+async fn a_changed_commit_continues_the_preparation_as_bootstrap() {
 	let f = fixture().await;
 	let first = f.origin.repo.head().unwrap().peel_to_commit().unwrap().id().to_string();
 	assert!(f.step(full_bootstrap).await);
@@ -466,6 +466,19 @@ async fn a_deferred_pin_ends_the_job_without_further_calls() {
 		})
 		.await
 	);
-	assert!(!launched.load(Ordering::SeqCst));
-	assert_eq!(routes(&f.log.take()), ["pin-target"]);
+	assert!(launched.load(Ordering::SeqCst), "the job continues as the successor's bootstrap");
+	let calls = f.log.take();
+	let routes = routes(&calls);
+	assert!(routes.contains(&"seal-inventory"), "{routes:?}");
+	let basis: String = f
+		.offline
+		.external_corruption(|conn| {
+			Ok(conn.query_row(
+				"SELECT carry_basis FROM review_generations WHERE predecessor_generation_id IS NOT NULL",
+				[],
+				|r| r.get(0),
+			)?)
+		})
+		.unwrap();
+	assert_eq!(basis, "fresh_limit");
 }

@@ -142,6 +142,66 @@ pub(crate) fn get_raw(conn: &rusqlite::Connection, id: i64) -> Result<Option<Gen
 		.optional()?)
 }
 
+/// The generation a campaign pins at `commit`, and its predecessor when it is
+/// a successor being built.
+// debug-ok: identifiers only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Choice {
+	pub generation: i64,
+	pub predecessor: Option<i64>,
+}
+
+/// One rule for every pin (D-10): the active generation at its own commit;
+/// otherwise a building successor of the active generation at `commit` is
+/// resumed, unless the campaign is fresh and no fresh campaign built it.
+/// Every other building generation of the repository is abandoned, and a new
+/// one is created when none is resumed.
+pub(crate) fn choose_raw(
+	tx: &Connection, repo: i64, commit: &str, fresh: bool, now: i64,
+) -> Result<Choice> {
+	let active: Option<(i64, String, i64)> = tx
+		.query_row(
+			"SELECT generation_id,generation_commit_sha,workflow_contract_version FROM review_generations WHERE repo_id=?1 AND state='active'",
+			[repo],
+			|r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+		)
+		.optional()?;
+	let contract = loupe_core::WORKFLOW_CONTRACT_VERSION;
+	if let Some((id, sha, version)) = &active
+		&& sha == commit
+		&& *version == contract
+	{
+		return Ok(Choice { generation: *id, predecessor: None });
+	}
+	let predecessor = active.as_ref().map(|(id, _, _)| *id);
+	let resumed: Option<i64> = match predecessor {
+		Some(predecessor) => tx
+			.query_row(
+				"SELECT g.generation_id FROM review_generations g WHERE g.repo_id=?1 AND g.state='building'
+				 AND g.generation_commit_sha=?2 AND g.workflow_contract_version=?3 AND g.predecessor_generation_id=?4
+				 AND (NOT ?5 OR EXISTS(SELECT 1 FROM review_campaigns c WHERE c.generation_id=g.generation_id AND c.fresh_reason IS NOT NULL))
+				 ORDER BY g.created_at DESC,g.generation_id DESC LIMIT 1",
+				params![repo, commit, contract, predecessor, fresh],
+				|r| r.get(0),
+			)
+			.optional()?,
+		None => None,
+	};
+	let reason = if active.is_some() { "abandoned successor" } else { "superseded bootstrap" };
+	tx.execute(
+		"UPDATE review_generations SET state='retired',retired_reason=?3,retired_at=?2 WHERE repo_id=?1 AND state='building' AND generation_id IS NOT ?4",
+		params![repo, now, reason, resumed],
+	)?;
+	let generation = match resumed {
+		Some(id) => id,
+		None => {
+			tx.execute("INSERT INTO review_generations(repo_id,predecessor_generation_id,generation_commit_sha,state,workflow_contract_version,created_at) VALUES(?1,?2,?3,'building',?4,?5)",params![repo,predecessor,commit,contract,now])?;
+			tx.last_insert_rowid()
+		},
+	};
+	Ok(Choice { generation, predecessor })
+}
+
 pub fn get(scope: &crate::scope::RepoScope<'_>, id: i64) -> Result<Option<Generation>> {
 	get_for_repo_raw(scope.conn, scope.repo_id, id)
 }
@@ -206,14 +266,6 @@ pub fn abandon<S: Source>(
 	scope.require_operator()?;
 	let tx = scope.conn;
 	changed(tx.execute("UPDATE review_generations SET state='retired',retired_reason=?2,retired_at=?3 WHERE generation_id=?1 AND repo_id=?4 AND state='building'",params![id,reason.expose(),now,scope.repo_id])?,Conflict::GenerationState)
-}
-/// The scheduler supersedes an unactivated bootstrap using a closed host fact.
-pub(crate) fn abandon_superseded_bootstrap(
-	scope: &crate::scope::RepoScope<'_>, id: i64, now: i64,
-) -> Result<()> {
-	scope.require_operator()?;
-	let tx = scope.conn;
-	changed(tx.execute("UPDATE review_generations SET state='retired',retired_reason='superseded bootstrap',retired_at=?2 WHERE generation_id=?1 AND repo_id=?3 AND state='building'", params![id,now,scope.repo_id])?, Conflict::GenerationState)
 }
 /// Legacy setup only; managed generations publish through their bootstrap owner.
 pub fn set_profile<S: Source>(

@@ -1,6 +1,8 @@
 //! Bounded wire assembly from source-labelled storage snapshots. Conversion
 //! runs under the phase transaction; incompatible derived state is not truncated.
-use loupe_proto::review_api::{PinTargetResponse, ReviewProtocol};
+use loupe_proto::review_api::{
+	PinTargetResponse, ReviewProtocol, SuccessorMode, SuccessorPreparation,
+};
 use loupe_proto::review_lease::{
 	AssignedReviewUnit, FrozenReviewProfile, LeaseList, ReviewAssignments, ReviewGeneration,
 };
@@ -27,8 +29,39 @@ pub fn preparation(snapshot: ReviewPreparation) -> Result<PinTargetResponse<Agen
 			profile: profile.profile,
 		}),
 		assignments,
-		successor: None,
+		successor: snapshot
+			.successor
+			.map(|successor| -> Result<_> {
+				Ok(SuccessorPreparation {
+					predecessor: ReviewGeneration {
+						generation_id: successor
+							.predecessor_id
+							.try_into()
+							.map_err(|_| incompatible())?,
+						commit_sha: successor.predecessor_commit,
+					},
+					mode: if successor.continue_bootstrap {
+						SuccessorMode::ContinueBootstrap
+					} else {
+						SuccessorMode::Upload
+					},
+				})
+			})
+			.transpose()?,
 	})
+}
+
+fn baseline(
+	baseline: Option<(i64, loupe_core::review_metadata::ReviewCommit<Db>)>,
+) -> Result<Option<ReviewGeneration<Db>>> {
+	baseline
+		.map(|(id, commit)| {
+			Ok(ReviewGeneration {
+				generation_id: id.try_into().map_err(|_| incompatible())?,
+				commit_sha: commit,
+			})
+		})
+		.transpose()
 }
 
 fn assignments(
@@ -120,8 +153,14 @@ pub fn delivery(
 						}
 					},
 					(RecipeDecision::Incremental, None) => ReviewSurveyContext::ResolveTarget {
-						baseline: None,
+						baseline: baseline(phase.baseline)?,
 						target: PreparationTarget::Unresolved {},
+					},
+					(RecipeDecision::PrepareSuccessor, Some(generation)) => {
+						ReviewSurveyContext::ResolveTarget {
+							baseline: baseline(phase.baseline)?,
+							target: PreparationTarget::Pinned { generation },
+						}
 					},
 					(
 						recipe @ (RecipeDecision::Coverage | RecipeDecision::Incremental),

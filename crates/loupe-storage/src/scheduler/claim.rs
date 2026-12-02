@@ -243,5 +243,7 @@ fn is_bootstrap(job: &JobRow) -> bool {
 	job.recipe
 		.as_ref()
 		.and_then(|recipe| serde_json::from_str::<serde_json::Value>(recipe.expose()).ok())
-		.is_some_and(|value| value["recipe"] == "bootstrap")
+		.is_some_and(|value| {
+			value["recipe"] == "bootstrap" || value["recipe"] == "prepare_successor"
+		})
 }
