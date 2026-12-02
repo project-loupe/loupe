@@ -1,7 +1,6 @@
 //! Carry-forward of a predecessor generation's review state into a sealed
 //! successor that may carry it. Every function belongs to the caller's
 //! immediate transaction and writes nothing when it fails.
-#![cfg_attr(not(test), expect(dead_code, reason = "the carry entry point calls these"))]
 use std::collections::HashMap;
 
 use loupe_core::carry_plan::{
@@ -509,6 +508,125 @@ pub(crate) fn carry_leads_raw<S: Source>(
 		}
 	}
 	Ok(counts)
+}
+
+/// What a carry joins. The preparation job leased for the campaign that
+/// prepares the successor is recorded as the producer of everything carried.
+// debug-ok: identifiers and a time only.
+#[derive(Debug, Clone, Copy)]
+pub struct Request {
+	pub predecessor: i64,
+	pub successor: i64,
+	pub campaign: i64,
+	pub job: i64,
+	pub now: i64,
+}
+
+// debug-ok: counts and closed states only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Outcome {
+	pub path_changes: u64,
+	pub units: UnitCounts,
+	pub leads: LeadCounts,
+	pub verification_rebound: u64,
+	/// Units await an impact decision, or manifest entries are unresolved.
+	pub impact_work: bool,
+	pub coverage: crate::generations::Coverage,
+}
+
+pub fn carry_forward<S: Source>(
+	scope: &crate::scope::RepoScope<'_>, request: &Request, inputs: &PlanInputs,
+	plans: &[UnitPlan<'_>], diff: &InventoryDiff<S>,
+) -> Result<Outcome> {
+	scope.require_operator()?;
+	carry_forward_raw(scope.conn, scope.repo_id, request, inputs, plans, diff)
+}
+
+/// Performs the carried basis in the caller's transaction: copies the
+/// profile, records the difference, carries units, results, inventory and
+/// leads, records the basis, activates the successor (retiring the
+/// predecessor), rebinds verification and sets coverage. `inputs` must be
+/// loaded from the predecessor and `plans` built from them and `diff`, the
+/// difference of the two sealed manifests.
+pub(crate) fn carry_forward_raw<S: Source>(
+	tx: &Connection, repo: i64, request: &Request, inputs: &PlanInputs, plans: &[UnitPlan<'_>],
+	diff: &InventoryDiff<S>,
+) -> Result<Outcome> {
+	let Request { predecessor, successor, campaign, job, now } = *request;
+	let commits: Option<(String, String, i64, i64)> = tx
+		.query_row(
+			"SELECT p.generation_commit_sha,s.generation_commit_sha,pm.expected_entry_count,sm.expected_entry_count
+			 FROM review_generations p JOIN review_generations s ON s.predecessor_generation_id=p.generation_id AND s.repo_id=p.repo_id
+			 JOIN generation_manifests pm ON pm.generation_id=p.generation_id AND pm.sealed_at IS NOT NULL AND pm.received_entry_count=pm.expected_entry_count
+			 JOIN generation_manifests sm ON sm.generation_id=s.generation_id AND sm.sealed_at IS NOT NULL AND sm.received_entry_count=sm.expected_entry_count
+			 JOIN review_campaigns c ON c.campaign_id=?4 AND c.repo_id=s.repo_id AND c.generation_id=s.generation_id AND c.state='active' AND c.target_commit_sha=s.generation_commit_sha
+			 JOIN jobs j ON j.id=?5 AND j.repo_id=s.repo_id AND j.campaign_id=c.campaign_id AND j.generation_id=s.generation_id AND j.kind='survey'
+			  AND j.state='leased' AND j.head_sha=s.generation_commit_sha AND j.workflow_contract_version=2
+			 WHERE p.generation_id=?1 AND s.generation_id=?2 AND p.repo_id=?3 AND p.state='active' AND s.state='building'
+			 AND s.carry_basis IS NULL AND p.generated_profile IS NOT NULL
+			 AND NOT EXISTS(SELECT 1 FROM review_units WHERE generation_id=s.generation_id)
+			 AND NOT EXISTS(SELECT 1 FROM leads WHERE generation_id=s.generation_id)",
+			params![predecessor, successor, repo, campaign, job],
+			|r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+		)
+		.optional()?;
+	let Some((predecessor_commit, successor_commit, old_len, new_len)) = commits else {
+		return Err(Error::Conflict(Conflict::GenerationState));
+	};
+	let counts = diff.counts();
+	if counts.unchanged + counts.changed + counts.deleted + counts.moved != old_len as u64
+		|| counts.unchanged + counts.changed + counts.added + counts.moved != new_len as u64
+	{
+		return Err(Error::Conflict(Conflict::InventoryPath));
+	}
+	tx.execute(
+		"UPDATE review_generations SET profile_version=p.profile_version,generated_profile=p.generated_profile,
+		 generated_profile_digest=p.generated_profile_digest,generated_profile_source=p.generated_profile_source,
+		 profile_created_at=COALESCE(p.profile_created_at,?3),carry_basis='carried'
+		 FROM review_generations p WHERE p.generation_id=?2 AND review_generations.generation_id=?1",
+		params![successor, predecessor, now],
+	)?;
+	let ctx = Context {
+		repo,
+		campaign,
+		predecessor,
+		predecessor_commit: &predecessor_commit,
+		successor,
+		successor_commit: &successor_commit,
+		job,
+		now,
+	};
+	let path_changes = crate::path_changes::record_raw(tx, repo, successor, diff)?;
+	let (ids, units) = carry_units_raw(tx, &ctx, inputs, plans)?;
+	carry_inventory_raw(tx, &ctx, &ids)?;
+	let leads = carry_leads_raw(tx, &ctx, plans, &ids, diff)?;
+	crate::generations::activate_raw(tx, repo, successor, now)?;
+	let verification_rebound =
+		crate::review_intents::rebind_verification_raw(tx, repo, successor, campaign, now)?;
+	let generation = crate::generations::get_for_repo_raw(tx, repo, successor)?
+		.ok_or(Error::Conflict(Conflict::GenerationState))?;
+	let rollup = crate::generations::coverage_rollup_raw(tx, repo, successor)?;
+	let coverage = if rollup.complete()
+		&& generation.corroboration == crate::generations::Corroboration::Satisfied
+	{
+		crate::generations::Coverage::Complete
+	} else {
+		crate::generations::Coverage::Partial
+	};
+	crate::generations::set_coverage_raw(tx, repo, successor, coverage)?;
+	let unresolved: bool = tx.query_row(
+		"SELECT EXISTS(SELECT 1 FROM generation_inventory WHERE generation_id=?1 AND manifest_position IS NOT NULL AND disposition='unresolved')",
+		[successor],
+		|r| r.get(0),
+	)?;
+	Ok(Outcome {
+		path_changes,
+		units,
+		leads,
+		verification_rebound,
+		impact_work: units.touched > 0 || unresolved,
+		coverage,
+	})
 }
 
 #[cfg(test)]

@@ -263,3 +263,132 @@ fn leads_and_their_drilldown_intents_are_carried_flagged_or_closed() {
 		})
 		.unwrap();
 }
+
+fn request() -> Request {
+	Request { predecessor: 11, successor: 12, campaign: 3, job: 103, now: 50 }
+}
+fn carry(conn: &mut Connection) -> Result<Outcome> {
+	let inputs = PlanInputs::load_raw(conn, 1, 11)?;
+	let diff = diff(conn);
+	let plans = inputs.plan(&diff);
+	crate::transaction::immediate(conn, |tx| {
+		carry_forward(&scope(tx, 1), &request(), &inputs, &plans, &diff)
+	})
+}
+
+#[test]
+fn the_carried_basis_activates_the_successor_in_one_step() {
+	let db = scenario();
+	db.with_conn(|conn| {
+		conn.execute("UPDATE review_generations SET generated_profile=NULL,generated_profile_digest=NULL,profile_version=1 WHERE generation_id=12", [])?;
+		lead(conn, "kept", Some(31), &["a.rs"], Some(("pending", None)));
+		let outcome = carry(conn)?;
+		assert_eq!(outcome.path_changes, 4);
+		assert_eq!(outcome.units, UnitCounts { untouched: 3, touched: 5, forced: 0, results: 1 });
+		assert_eq!(outcome.leads, LeadCounts { carried: 1, revalidate: 0, stale: 0, intents: 1 });
+		assert!(outcome.impact_work);
+		assert_eq!(outcome.coverage, crate::generations::Coverage::Partial);
+		let generation = |id| crate::generations::get_for_repo_raw(conn, 1, id).unwrap().unwrap();
+		let (old, new) = (generation(11), generation(12));
+		assert_eq!(old.state, crate::generations::State::Retired);
+		assert_eq!(new.state, crate::generations::State::Active);
+		assert_eq!(new.carry_basis, Some(crate::generations::CarryBasis::Carried));
+		assert_eq!((new.profile_version, new.profile_created_at), (3, Some(5)));
+		assert_eq!(new.generated_profile.unwrap().expose(), old.generated_profile.unwrap().expose());
+		assert!(carry(conn).is_err(), "a successor is carried once");
+		crate::review_units::validate_stored_rows(conn)?;
+		crate::review_unit_results::validate_stored_rows(conn)?;
+		crate::leads::validate_stored_rows(conn)?;
+		crate::generations::validate_stored_rows(conn)?;
+		crate::inventory::validate_stored_rows(conn)?;
+		crate::inventory::validate_stored_path_changes(conn)?;
+		Ok(())
+	})
+	.unwrap();
+}
+
+#[test]
+fn a_carry_refuses_a_foreign_job_campaign_or_difference_and_writes_nothing() {
+	for damage in [
+		"UPDATE jobs SET state='queued' WHERE id=103",
+		"UPDATE jobs SET head_sha=generation_commit_sha FROM review_generations g WHERE g.generation_id=11 AND jobs.id=103",
+		"UPDATE review_campaigns SET state='finished' WHERE campaign_id=3",
+		"UPDATE generation_manifests SET sealed_at=NULL WHERE generation_id=11",
+		"UPDATE generation_manifests SET expected_entry_count=6,received_entry_count=6 WHERE generation_id=12",
+	] {
+		scenario()
+			.with_conn(|conn| {
+				conn.execute_batch(damage)?;
+				let before = conn.total_changes();
+				assert!(carry(conn).is_err(), "{damage}");
+				assert_eq!(conn.total_changes(), before, "{damage}");
+				Ok(())
+			})
+			.unwrap();
+	}
+}
+
+#[test]
+fn nothing_touched_leaves_no_impact_work() {
+	let entries = [("a.rs", 1), ("ctx.md", 5)];
+	let db = fixture(&entries, &entries);
+	db.with_conn(|conn| {
+		unit(conn, 31, &["a.rs"], "open", None);
+		result(conn, 31, &["a.rs"]);
+		conn.execute_batch("UPDATE generation_inventory SET disposition='mapped' WHERE generation_id=11 AND path='a.rs';
+			INSERT INTO generation_inventory_units SELECT 11,inventory_entry_id,31 FROM generation_inventory WHERE generation_id=11 AND path='a.rs';
+			UPDATE generation_inventory SET disposition='context',disposition_reason='docs' WHERE generation_id=11 AND path='ctx.md';")?;
+		let outcome = carry(conn)?;
+		assert!(!outcome.impact_work);
+		let rollup = crate::generations::coverage_rollup_raw(conn, 1, 12)?;
+		assert_eq!((rollup.missing_results, rollup.unresolved_inventory), (0, 0));
+		assert!(rollup.complete(), "only corroboration keeps the coverage partial");
+		Ok(())
+	})
+	.unwrap();
+}
+
+/// Run with `cargo test --release -p loupe-storage --lib carry::tests::timing -- --ignored --nocapture`.
+#[test]
+#[ignore = "measurement"]
+fn timing_of_a_carry_over_a_large_inventory() {
+	const ENTRIES: usize = 100_000;
+	const UNITS: usize = 2_000;
+	let names: Vec<String> =
+		(0..ENTRIES).map(|i| format!("src/m{:03}/f{i:06}.rs", i % 997)).collect();
+	let old: Vec<(&str, u8)> = names.iter().map(|n| (n.as_str(), 1)).collect();
+	// One in a hundred files changes; one in a thousand is deleted.
+	let new: Vec<(&str, u8)> = names
+		.iter()
+		.enumerate()
+		.filter(|(i, _)| i % 1000 != 7)
+		.map(|(i, n)| (n.as_str(), if i % 100 == 3 { 2 } else { 1 }))
+		.collect();
+	let start = std::time::Instant::now();
+	let db = fixture(&old, &new);
+	db.with_conn(|conn| {
+		let tx = conn.unchecked_transaction()?;
+		let per = ENTRIES / UNITS;
+		for u in 0..UNITS {
+			let refs: Vec<&str> = (0..3).map(|k| names[u * per + k * 7].as_str()).collect();
+			unit(&tx, 10_000 + u as i64, &refs, "open", None);
+			result(&tx, 10_000 + u as i64, &refs[..1]);
+		}
+		tx.execute_batch(&format!("UPDATE generation_inventory SET disposition='mapped' WHERE generation_id=11;
+			INSERT INTO generation_inventory_units SELECT 11,inventory_entry_id,10000+(manifest_position/{per}) FROM generation_inventory WHERE generation_id=11;"))?;
+		tx.commit()?;
+		eprintln!("fixture: {:?}", start.elapsed());
+		let start = std::time::Instant::now();
+		let inputs = PlanInputs::load_raw(conn, 1, 11)?;
+		eprintln!("load: {:?}", start.elapsed());
+		let diff = diff(conn);
+		eprintln!("load+diff: {:?}", start.elapsed());
+		let plans = inputs.plan(&diff);
+		let outcome = crate::transaction::immediate(conn, |tx| {
+			carry_forward(&scope(tx, 1), &request(), &inputs, &plans, &diff)
+		})?;
+		eprintln!("total: {:?} {outcome:?}", start.elapsed());
+		Ok(())
+	})
+	.unwrap();
+}
