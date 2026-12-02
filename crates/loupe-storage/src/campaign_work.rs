@@ -85,7 +85,7 @@ pub(crate) fn block_pending(
 ) -> Result<()> {
 	if group.source == Source::Ordinary {
 		if let Some(generation) = campaign_generation(tx, repo, campaign)? {
-			review_units::settle_impact_raw(tx, generation)?;
+			review_units::settle_impact_raw(tx, review_units::ImpactExit::CampaignEnd(generation))?;
 		}
 		tx.execute(&format!("UPDATE review_units SET status='deferred',defer_reason=?3 WHERE review_unit_id IN(SELECT u.review_unit_id FROM review_units u JOIN review_generations g ON g.generation_id=u.generation_id JOIN review_campaigns c ON c.generation_id=g.generation_id AND c.repo_id=g.repo_id WHERE c.campaign_id=?1 AND c.repo_id=?2 AND {})", *review_units::UNIT_NEEDS_WORK), params![campaign,repo,reason.as_str()])?;
 		return Ok(());
@@ -160,7 +160,7 @@ fn block(
 		.optional()?
 		.ok_or(Error::NotFound(Entity::Campaign, campaign))?;
 	if let Some(generation) = generation {
-		review_units::settle_impact_raw(tx, generation)?;
+		review_units::settle_impact_raw(tx, review_units::ImpactExit::CampaignEnd(generation))?;
 	}
 	let filter = if only_unexplained { " AND block_reason IS NULL" } else { "" };
 	for table in ["lead_drilldown_intents", "finding_verification_intents"] {

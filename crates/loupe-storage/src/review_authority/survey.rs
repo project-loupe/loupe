@@ -222,16 +222,12 @@ fn finalize(scope: &PhaseScope<'_, '_>, payload: &TerminalPayload) -> Result<Sur
 		|r| r.get(0),
 	)?;
 	if impact {
-		tx.execute(
-			"UPDATE review_units SET impact_state='re_review' WHERE impact_state='pending' AND review_unit_id IN(
-			 SELECT a.review_unit_id FROM job_assigned_review_units a WHERE a.job_id=?1 AND a.completed=0)",
-			[scope.job.id],
-		)?;
-		// The survey was shown every changed path; one it left unresolved
-		// stays unresolved inventory for coverage work.
-		tx.execute(
-			"UPDATE generation_path_changes SET handled=1 WHERE generation_id=?1 AND handled=0",
-			[generation_id],
+		crate::review_units::settle_impact_raw(
+			tx,
+			crate::review_units::ImpactExit::Finalize {
+				job: scope.job.id,
+				generation: generation_id,
+			},
 		)?;
 	}
 	let mut summary = coverage(tx, &generation)?;

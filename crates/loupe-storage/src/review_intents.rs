@@ -526,7 +526,7 @@ pub(crate) fn block_job_work_raw(
 		tx.execute(&format!("UPDATE {table} SET state='blocked',not_before=NULL,block_reason=?2,updated_at=?3 WHERE admitted_job_id=?1 AND state='admitted'"),params![job_id,reason.as_str(),now])?;
 	}
 	unit_holds::block_job_work(tx, repo, job_id, reason, now)?;
-	crate::review_units::settle_job_impact_raw(tx, job_id)?;
+	crate::review_units::settle_impact_raw(tx, crate::review_units::ImpactExit::JobEnd(job_id))?;
 	Ok(())
 }
 

@@ -28,32 +28,70 @@ pub(crate) static GENERATION_NEEDS_IMPACT: LazyLock<String> = LazyLock::new(|| {
 	 WHERE pc.generation_id=g.generation_id AND pc.handled=0 AND pc.kind IN('added','changed','moved') AND i.disposition='unresolved' AND i.manifest_position IS NOT NULL)))")
 });
 
-/// A touched unit that can no longer be classified is reviewed again:
-/// pending impact work never blocks a unit on its own.
-pub(crate) fn settle_impact_raw(tx: &Connection, generation: i64) -> Result<usize> {
-	Ok(tx.execute(
-		"UPDATE review_units SET impact_state='re_review' WHERE generation_id=?1 AND impact_state='pending'",
-		[generation],
-	)?)
+/// How impact work ends without a classification, and which touched units
+/// that settles.
+#[derive(Clone, Copy)]
+pub(crate) enum ImpactExit {
+	/// A finalizing impact survey: its unclassified assignments.
+	Finalize { job: i64, generation: i64 },
+	/// A job ending without finalizing: its assignments, reopened.
+	JobEnd(i64),
+	/// An impact candidate that cannot be admitted: the generation's open
+	/// pending units.
+	Unadmitted { generation: i64, repo: i64 },
+	/// The campaign's end: every pending unit of the generation.
+	CampaignEnd(i64),
 }
 
-/// The units a job was assigned that still await classification are
-/// reviewed again, open, when the job ends without classifying them. An
-/// impact job that ends so also stops its generation's changed paths from
-/// asking for another impact survey, as its finalize would; unresolved
-/// paths stay unresolved inventory for coverage work.
-pub(crate) fn settle_job_impact_raw(tx: &Connection, job: i64) -> Result<usize> {
-	let settled = tx.execute(
-		"UPDATE review_units SET impact_state='re_review',status='open',defer_reason=NULL WHERE impact_state='pending'
-		 AND review_unit_id IN(SELECT review_unit_id FROM job_assigned_review_units WHERE job_id=?1)",
-		[job],
-	)?;
-	tx.execute(
-		"UPDATE generation_path_changes SET handled=1 WHERE handled=0 AND generation_id=(
-		 SELECT generation_id FROM jobs WHERE id=?1 AND json_valid(recipe) AND json_extract(recipe,'$.recipe')='impact')",
-		[job],
-	)?;
-	Ok(settled)
+/// A touched unit that can no longer be classified is reviewed again:
+/// pending impact work never blocks a unit on its own. Every exit but the
+/// campaign's end also stops the generation's changed paths from asking
+/// for another impact survey, as a finalize would (for a job's end, only
+/// an impact job's); unresolved paths stay unresolved inventory for
+/// coverage work. Returns the units and paths changed.
+pub(crate) fn settle_impact_raw(tx: &Connection, exit: ImpactExit) -> Result<usize> {
+	const UNITS: &str = "UPDATE review_units SET impact_state='re_review'";
+	let (units, paths) = match exit {
+		ImpactExit::Finalize { job, generation } => (
+			tx.execute(
+				&format!("{UNITS} WHERE impact_state='pending' AND review_unit_id IN(SELECT review_unit_id FROM job_assigned_review_units WHERE job_id=?1 AND completed=0)"),
+				[job],
+			)?,
+			tx.execute(
+				"UPDATE generation_path_changes SET handled=1 WHERE generation_id=?1 AND handled=0",
+				[generation],
+			)?,
+		),
+		ImpactExit::JobEnd(job) => (
+			tx.execute(
+				&format!("{UNITS},status='open',defer_reason=NULL WHERE impact_state='pending' AND review_unit_id IN(SELECT review_unit_id FROM job_assigned_review_units WHERE job_id=?1)"),
+				[job],
+			)?,
+			tx.execute(
+				"UPDATE generation_path_changes SET handled=1 WHERE handled=0 AND generation_id=(
+				 SELECT generation_id FROM jobs WHERE id=?1 AND json_valid(recipe) AND json_extract(recipe,'$.recipe')='impact')",
+				[job],
+			)?,
+		),
+		ImpactExit::Unadmitted { generation, repo } => (
+			tx.execute(
+				&format!("{UNITS} WHERE generation_id=?1 AND impact_state='pending' AND status='open' AND EXISTS(SELECT 1 FROM review_generations g WHERE g.generation_id=?1 AND g.repo_id=?2)"),
+				params![generation, repo],
+			)?,
+			tx.execute(
+				"UPDATE generation_path_changes SET handled=1 WHERE generation_id=?1 AND handled=0 AND EXISTS(SELECT 1 FROM review_generations g WHERE g.generation_id=?1 AND g.repo_id=?2)",
+				params![generation, repo],
+			)?,
+		),
+		ImpactExit::CampaignEnd(generation) => (
+			tx.execute(
+				&format!("{UNITS} WHERE generation_id=?1 AND impact_state='pending'"),
+				[generation],
+			)?,
+			0,
+		),
+	};
+	Ok(units + paths)
 }
 
 string_enum!(Status { Open=>"open", Deferred=>"deferred", Retired=>"retired" });

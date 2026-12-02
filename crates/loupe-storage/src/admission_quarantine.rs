@@ -55,7 +55,7 @@ pub(crate) fn hold(
 				tx.execute("UPDATE review_unit_holds SET block_reason=?2,updated_at=?3 WHERE EXISTS(SELECT 1 FROM review_generations g WHERE g.generation_id=review_unit_holds.generation_id AND g.repo_id=?4) AND pending_batch_id IN(SELECT batch_id FROM survey_continuation_batches WHERE admitted_job_id=?1 AND repo_id=?4)",params![id,block,now,repo])?;
 				tx.execute("UPDATE survey_continuation_batches SET state='blocked',block_reason=?2,not_before=NULL WHERE admitted_job_id=?1 AND repo_id=?3 AND state='admitted'",params![id,block,repo])?;
 				tx.execute("UPDATE review_units SET status='deferred',defer_reason=?2 WHERE status='open' AND EXISTS(SELECT 1 FROM review_generations g WHERE g.generation_id=review_units.generation_id AND g.repo_id=?3) AND EXISTS(SELECT 1 FROM job_assigned_review_units a WHERE a.job_id=?1 AND a.review_unit_id=review_units.review_unit_id AND a.completed=0 AND a.assignment_epoch=review_units.assignment_epoch)",params![id,reason.diagnostic(),repo])?;
-				crate::review_units::settle_job_impact_raw(tx, id)?;
+				crate::review_units::settle_impact_raw(tx, crate::review_units::ImpactExit::JobEnd(id))?;
 			} n
 		},
 		Source::Lead(id)=>tx.execute("UPDATE lead_drilldown_intents SET state='blocked',block_reason=?2,not_before=NULL,updated_at=?3 WHERE lead_id=?1 AND repo_id=?4 AND state='pending'",params![id,block,now,repo])?,
@@ -69,8 +69,7 @@ pub(crate) fn hold(
 			let deferred=tx.execute(&format!("UPDATE review_units SET status='deferred',defer_reason=?2 WHERE review_unit_id IN(SELECT u.review_unit_id FROM review_units u JOIN review_generations g ON g.generation_id=u.generation_id WHERE u.generation_id=?1 AND g.repo_id=?3 AND {})",*crate::review_units::UNIT_NEEDS_WORK),params![generation,reason.diagnostic(),repo])?;
 			// An impact candidate that cannot be admitted leaves its touched
 			// units for review and stops asking for its changed paths.
-			deferred+tx.execute("UPDATE review_units SET impact_state='re_review' WHERE generation_id=?1 AND impact_state='pending' AND status='open' AND EXISTS(SELECT 1 FROM review_generations g WHERE g.generation_id=?1 AND g.repo_id=?2)",params![generation,repo])?
-				+tx.execute("UPDATE generation_path_changes SET handled=1 WHERE generation_id=?1 AND handled=0 AND EXISTS(SELECT 1 FROM review_generations g WHERE g.generation_id=?1 AND g.repo_id=?2)",params![generation,repo])?
+			deferred+crate::review_units::settle_impact_raw(tx, crate::review_units::ImpactExit::Unadmitted { generation, repo })?
 		},
 	};
 	Ok(changed > 0)
