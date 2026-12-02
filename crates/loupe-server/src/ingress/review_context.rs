@@ -107,3 +107,19 @@ pub(crate) fn carried_units(
 	let token = worker.worker_ingress().ok_or_else(ApiError::denied)?;
 	Untrusted::new(uri, token).validate(CarriedUnitsDecoder)
 }
+
+/// The three phase query decoders over an original Worker URI, for the
+/// ingress fuzz fixture.
+#[cfg(fuzzing)]
+pub(crate) mod fuzz {
+	use super::*;
+
+	pub(crate) fn candidates(input: Untrusted<&Uri, Worker>) -> Result<CandidateQuery<Worker>> {
+		input.validate(CandidateQueryDecoder)
+	}
+	pub(crate) fn carried_units(
+		input: Untrusted<&Uri, Worker>,
+	) -> Result<loupe_proto::review_impact::CarriedUnitsQuery<Worker>> {
+		input.validate(CarriedUnitsDecoder)
+	}
+}
