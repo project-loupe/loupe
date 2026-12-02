@@ -1756,3 +1756,61 @@ async fn an_impact_survey_lists_and_reopens_carried_units_with_their_dependants(
 		"only a carried unit can be reopened"
 	);
 }
+
+#[tokio::test]
+async fn an_impact_survey_resolves_a_new_path_with_a_unit_it_proposes() {
+	let f = memory(ReviewPolicy { carry_change_limit_percent: 100, ..ReviewPolicy::default() });
+	reviewed_bootstrap(&f).await;
+	campaign::tick(&f.state.db, now(), &mut campaign::Maintenance::default()).unwrap();
+	open_next(&f);
+	let preparation = phase(&f, 1, "review:survey:v1").await;
+	post(
+		&f,
+		1,
+		&preparation,
+		"pin-target",
+		json!({"protocol_version":4,"commit_sha":NEXT,"baseline_ancestry":"descendant"}),
+	)
+	.await;
+	let changed = "cccccccccccccccccccccccccccccccccccccccc";
+	upload(&f, 1, &preparation, NEXT, &[("792e7273", changed), (Z_RS, changed)]).await;
+	let sealed = post(&f, 1, &preparation, "seal-inventory", json!({"protocol_version":4})).await;
+	assert_eq!(sealed["outcome"]["kind"], "successor_prepared", "{sealed}");
+	let impact = phase(&f, 1, "review:survey:v1").await;
+	post(
+		&f,
+		1,
+		&impact,
+		"pin-target",
+		json!({"protocol_version":4,"commit_sha":NEXT,"baseline_ancestry":"none"}),
+	)
+	.await;
+	let proposed = post(
+		&f,
+		1,
+		&impact,
+		"review-units",
+		json!({"protocol_version":4,"client_review_unit_key":"new-parser",
+		"title":"New parser","objective":"Trace the new parser","priority_band":"normal",
+		"source_refs":[{"path":"y.rs"}],"depends_on_review_unit_ids":[],
+		"closure_criteria":"Account for callers"}),
+	)
+	.await["review_unit_id"]
+		.as_i64()
+		.unwrap();
+	let mapped = post(
+		&f,
+		1,
+		&impact,
+		"inventory-dispositions",
+		json!({"protocol_version":4,"client_inventory_disposition_key":"new-path",
+		"source_path":"y.rs","expected_revision":0,"disposition":"mapped",
+		"mappings":[{"review_unit_id":proposed,"assignment_epoch":0}]}),
+	)
+	.await;
+	assert_eq!(mapped["revision"], 1, "{mapped}");
+	assert_eq!(
+		text(&f, "SELECT i.disposition FROM generation_inventory i JOIN review_generations g ON g.generation_id=i.generation_id WHERE g.state='active' AND i.source_path='y.rs'").as_deref(),
+		Some("mapped")
+	);
+}

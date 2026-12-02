@@ -23,20 +23,20 @@ fn resolution_scopes_exact_identity_before_exposing_revision() {
 		transaction::immediate(conn, |tx| {
 			let a = path("a.rs")?;
 			let b = path("b.rs")?;
-			assert!(resolve(tx, 1, 101, 11, false, &a)?.is_some());
-			assert!(resolve(tx, 1, 101, 11, false, &b)?.is_none());
-			assert!(resolve(tx, 1, 101, 11, true, &b)?.is_some());
-			assert!(resolve(tx, 2, 201, 11, true, &a)?.is_none());
+			assert!(resolve(tx, 1, 101, 11, false, false, &a)?.is_some());
+			assert!(resolve(tx, 1, 101, 11, false, false, &b)?.is_none());
+			assert!(resolve(tx, 1, 101, 11, true, false, &b)?.is_some());
+			assert!(resolve(tx, 2, 201, 11, true, false, &a)?.is_none());
 			tx.execute(
 				"UPDATE generation_inventory SET manifest_position=NULL WHERE inventory_entry_id=2",
 				[],
 			)?;
-			assert!(resolve(tx, 1, 101, 11, true, &b)?.is_none());
+			assert!(resolve(tx, 1, 101, 11, true, false, &b)?.is_none());
 			tx.execute(
 				"UPDATE generation_manifests SET sealed_at=NULL WHERE generation_id=11",
 				[],
 			)?;
-			assert!(resolve(tx, 1, 101, 11, true, &a)?.is_none());
+			assert!(resolve(tx, 1, 101, 11, true, false, &a)?.is_none());
 			Ok(())
 		})
 	})
@@ -47,7 +47,7 @@ fn resolution_scopes_exact_identity_before_exposing_revision() {
 fn replacement_validates_all_paths_epochs_generation_and_cas_without_partial_updates() {
 	let db = fixture();
 	db.with_conn(|conn| {
-		let entry=transaction::immediate(conn,|tx|resolve(tx,1,101,11,false,&path("a.rs")?))?.unwrap();
+		let entry=transaction::immediate(conn,|tx|resolve(tx,1,101,11,false,false,&path("a.rs")?))?.unwrap();
 		for mappings in [
 			vec![Mapping{unit_id:1,assignment_epoch:1},Mapping{unit_id:2,assignment_epoch:1}],
 			vec![Mapping{unit_id:1,assignment_epoch:0}],

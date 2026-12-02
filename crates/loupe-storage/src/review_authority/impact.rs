@@ -101,16 +101,20 @@ fn conflict() -> Error {
 const CARRIED_RESULT: &str = "SELECT r.review_unit_result_id FROM review_unit_results r WHERE r.review_unit_id=?1 AND r.invalidated=0 AND r.origin_review_unit_id IS NOT NULL ORDER BY r.review_unit_result_id DESC LIMIT 1";
 
 impl PhaseScope<'_, '_> {
-	fn impact_generation(&self) -> Result<i64> {
-		if self.access != Access::Domain || self.job.phase != Phase::Survey || self.bootstrap {
-			return Err(Error::ScopeDenied);
+	/// Whether this is a survey job whose recipe is an impact survey.
+	pub(super) fn is_impact(&self) -> Result<bool> {
+		if self.job.phase != Phase::Survey || self.bootstrap {
+			return Ok(false);
 		}
-		let impact: bool = self.transaction.conn.query_row(
+		Ok(self.transaction.conn.query_row(
 			"SELECT json_valid(recipe) AND json_extract(recipe,'$.recipe')='impact' FROM jobs WHERE id=?1 AND repo_id=?2",
 			params![self.job.id, self.job.repo_id],
 			|r| r.get(0),
-		)?;
-		if !impact {
+		)?)
+	}
+
+	fn impact_generation(&self) -> Result<i64> {
+		if self.access != Access::Domain || !self.is_impact()? {
 			return Err(Error::ScopeDenied);
 		}
 		self.job.generation_id.ok_or(Error::ScopeDenied)
