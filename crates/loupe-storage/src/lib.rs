@@ -31,6 +31,7 @@ mod admission_quarantine;
 mod campaign_work;
 pub mod campaign_workflow;
 pub mod campaigns;
+pub mod carry;
 pub mod checkpoints;
 mod db;
 pub mod duplicate_candidates;
