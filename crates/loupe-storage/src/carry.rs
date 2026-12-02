@@ -402,8 +402,9 @@ pub struct LeadCounts {
 /// that lost or moved a ref, has no readable refs, or whose unit is
 /// touched needs revalidation. Each lead's unfinished drilldown intent
 /// becomes a first handoff in the campaign: pending, unless it waits on
-/// proof infrastructure or an external dependency. The successor's profile
-/// must already be in place.
+/// proof infrastructure or an external dependency. While a drilldown of the
+/// predecessor lead is still live, admission passes over the carried
+/// lead's intent. The successor's profile must already be in place.
 pub(crate) fn carry_leads_raw<S: Source>(
 	tx: &Connection, ctx: &Context<'_>, plans: &[UnitPlan<'_>], ids: &HashMap<i64, i64>,
 	diff: &InventoryDiff<S>,

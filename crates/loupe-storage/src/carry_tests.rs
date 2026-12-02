@@ -264,6 +264,24 @@ fn leads_and_their_drilldown_intents_are_carried_flagged_or_closed() {
 		.unwrap();
 }
 
+#[test]
+fn a_drilldown_intent_with_a_live_job_is_carried_pending() {
+	scenario()
+		.with_conn(|conn| {
+			let live = lead(conn, "live", Some(31), &["a.rs"], Some(("pending", None)));
+			conn.execute("INSERT INTO jobs(id,repo_id,kind,state,campaign_id,generation_id,assigned_lead_id,enqueued_at) VALUES(990,1,'drilldown','leased',1,11,?1,0)", [live])?;
+			conn.execute("UPDATE lead_drilldown_intents SET state='admitted',admitted_job_id=990 WHERE lead_id=?1", [live])?;
+			let ids = carried_units(conn);
+			let counts = carry_leads_raw(conn, &context(), &crate::carry::PlanInputs::load_raw(conn, 1, 11)?.plan(&diff(conn)), &ids, &diff(conn))?;
+			assert_eq!((counts.carried, counts.intents), (1, 1));
+			let id: i64 = conn.query_row("SELECT lead_id FROM leads WHERE carried_from_lead_id=?1", [live], |r| r.get(0))?;
+			let state: String = conn.query_row("SELECT state FROM lead_drilldown_intents WHERE lead_id=?1", [id], |r| r.get(0))?;
+			assert_eq!(state, "pending", "admission waits for the live drilldown instead");
+			Ok(())
+		})
+		.unwrap();
+}
+
 fn request() -> Request {
 	Request { predecessor: 11, successor: 12, campaign: 3, job: 103, now: 50 }
 }

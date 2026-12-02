@@ -180,7 +180,7 @@ WITH active AS (
  WHERE i.state='pending' AND i.block_reason IS NULL AND i.admitted_job_id IS NULL
  AND (l.status='open' OR (l.status='deferred' AND i.intent_kind='logical_continuation'))
  AND (i.intent_kind='initial_handoff' OR (i.continuation_class='source_analysis_remaining' AND parent.state IN('succeeded','failed','cancelled')))
- AND NOT EXISTS(SELECT 1 FROM jobs j WHERE j.assigned_lead_id=i.lead_id AND j.kind='drilldown' AND j.state IN('queued','leased'))
+ AND NOT EXISTS(SELECT 1 FROM jobs j WHERE j.assigned_lead_id IN(i.lead_id,l.carried_from_lead_id) AND j.kind='drilldown' AND j.state IN('queued','leased'))
  UNION ALL
  SELECT 2,i.finding_id,i.repo_id,i.admission_campaign_id,i.generation_id,'verify',i.accepted_band,i.accepted_score,i.created_at,i.intent_revision,i.finding_id,0,i.not_before,NULL
  FROM finding_verification_intents i JOIN findings f ON f.id=i.finding_id
