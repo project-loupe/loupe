@@ -179,27 +179,44 @@ async fn bootstrap(f: &Fixture) -> LeaseEnvelope {
 		claim(f, 2, &["verify:llm-review", "review:survey:v1"], &[]).await.is_none(),
 		"legacy tags must not advertise review phases"
 	);
-	let lease = phase(f, 0, "review:survey:v1").await;
-	pin(f, 0, &lease).await;
-	let entry = ManifestEntry::from_encoded(
-		&common::marked::repo::identifier::<loupe_proto::review_api::RawPathHexPolicy>("7a2e7273"),
-		0o100644,
-		&common::marked::repo::identifier::<loupe_core::review_metadata::CommitPolicy>(SHA),
-	)
-	.unwrap();
-	let mut hash = ManifestHasher::new(SHA, 1).unwrap();
-	hash.push(&entry).unwrap();
+	bootstrap_files(f, &[("7a2e7273", SHA)]).await
+}
+
+/// Uploads `(raw path hex, object id)` entries, in manifest order, at `commit`.
+async fn upload(
+	f: &Fixture, worker: usize, lease: &LeaseEnvelope, commit: &str, files: &[(&str, &str)],
+) {
+	let mut hash = ManifestHasher::new(commit, files.len() as u64).unwrap();
+	for (path, object) in files {
+		let entry = ManifestEntry::from_encoded(
+			&common::marked::repo::identifier::<loupe_proto::review_api::RawPathHexPolicy>(path),
+			0o100644,
+			&common::marked::repo::identifier::<loupe_core::review_metadata::CommitPolicy>(object),
+		)
+		.unwrap();
+		hash.push(&entry).unwrap();
+	}
 	let digest: String = hash.finish().unwrap().iter().map(|byte| format!("{byte:02x}")).collect();
+	let entries: Vec<Value> = files
+		.iter()
+		.map(|(path, object)| json!({"raw_path_hex":path,"git_mode":0o100644,"object_id":object}))
+		.collect();
 	post(
 		f,
-		0,
-		&lease,
+		worker,
+		lease,
 		"inventory-batches",
 		json!({"protocol_version":4,"format_version":1,
-		"expected_entry_count":1,"expected_digest":digest,"start_position":0,
-		"entries":[{"raw_path_hex":"7a2e7273","git_mode":0o100644,"object_id":SHA}]}),
+		"expected_entry_count":files.len(),"expected_digest":digest,"start_position":0,
+		"entries":entries}),
 	)
 	.await;
+}
+
+async fn bootstrap_files(f: &Fixture, files: &[(&str, &str)]) -> LeaseEnvelope {
+	let lease = phase(f, 0, "review:survey:v1").await;
+	pin(f, 0, &lease).await;
+	upload(f, 0, &lease, SHA, files).await;
 	post(f, 0, &lease, "seal-inventory", json!({"protocol_version":4})).await;
 	post(
 		f,
@@ -1410,4 +1427,332 @@ async fn a_follow_up_due_for_a_fresh_review_is_prepared_as_a_successor() {
 	let pinned = pin(&f, 1, &follow_up).await;
 	assert_eq!(pinned["outcome"], "prepared", "{pinned}");
 	assert_eq!(pinned["successor"]["mode"], "upload", "a fresh review of the same commit");
+}
+
+const W_RS: &str = "772e7273";
+const X_RS: &str = "782e7273";
+const Z_RS: &str = "7a2e7273";
+
+async fn unit_on(f: &Fixture, lease: &LeaseEnvelope, key: &str, path: &str, deps: &[i64]) -> i64 {
+	post(
+		f,
+		0,
+		lease,
+		"review-units",
+		json!({"protocol_version":4,"client_review_unit_key":key,
+		"title":format!("Boundary in {path}"),"objective":"Trace the boundary","priority_band":"normal",
+		"source_refs":[{"path":path}],"depends_on_review_unit_ids":deps,
+		"closure_criteria":"Account for callers"}),
+	)
+	.await["review_unit_id"]
+		.as_i64()
+		.unwrap()
+}
+
+async fn reviewed_on(f: &Fixture, lease: &LeaseEnvelope, unit: i64, path: &str) {
+	post(
+		f,
+		0,
+		lease,
+		"review-unit-results",
+		json!({"protocol_version":4,
+		"client_result_key":format!("result-{unit}"),"result":{"format":"loupe.unit_result",
+		"version":1,"review_unit_id":unit,"assignment_epoch":0,"disposition":"no_lead_found",
+		"inspected_refs":[{"path":path}],"created_lead_ids":[],
+		"counterevidence":"Reviewed guard","proof_gaps":"No remaining source gap"}}),
+	)
+	.await;
+	post(
+		f,
+		0,
+		lease,
+		"inventory-dispositions",
+		json!({"protocol_version":4,
+		"client_inventory_disposition_key":format!("map-{unit}"),"source_path":path,
+		"expected_revision":0,"disposition":"mapped",
+		"mappings":[{"review_unit_id":unit,"assignment_epoch":0}]}),
+	)
+	.await;
+}
+
+/// Units on `z.rs`, `x.rs` and on `w.rs` depending on the `x.rs` unit; the
+/// successor changes only `z.rs`, so the other two are carried. Returns the
+/// claimed and pinned impact survey and the successor's carried `x.rs` and
+/// `w.rs` units.
+async fn carried_units_successor(f: &Fixture) -> (LeaseEnvelope, i64, i64) {
+	let survey = bootstrap_files(f, &[(W_RS, SHA), (X_RS, SHA), (Z_RS, SHA)]).await;
+	let touched = unit_on(f, &survey, "touched", "z.rs", &[]).await;
+	let guard = unit_on(f, &survey, "guard", "x.rs", &[]).await;
+	let caller = unit_on(f, &survey, "caller", "w.rs", &[guard]).await;
+	for (unit, path) in [(touched, "z.rs"), (guard, "x.rs"), (caller, "w.rs")] {
+		reviewed_on(f, &survey, unit, path).await;
+	}
+	let impact = impact_after(f, &survey, &[(W_RS, SHA), (X_RS, SHA), (Z_RS, CHANGED)]).await;
+	let carried = |former: i64| {
+		scalar(f, &format!("SELECT review_unit_id FROM review_units WHERE carried_from_review_unit_id={former}"))
+	};
+	(impact, carried(guard), carried(caller))
+}
+
+const CHANGED: &str = "cccccccccccccccccccccccccccccccccccccccc";
+
+/// Finalizes the bootstrap `survey`, prepares a carried successor at `NEXT`
+/// with `files`, and returns its claimed and pinned impact survey.
+async fn impact_after(
+	f: &Fixture, survey: &LeaseEnvelope, files: &[(&str, &str)],
+) -> LeaseEnvelope {
+	post(f, 0, survey, "finalize-survey", terminal_survey()).await;
+	campaign::tick(&f.state.db, now(), &mut campaign::Maintenance::default()).unwrap();
+	open_next(f);
+	let preparation = phase(f, 1, "review:survey:v1").await;
+	post(
+		f,
+		1,
+		&preparation,
+		"pin-target",
+		json!({"protocol_version":4,"commit_sha":NEXT,"baseline_ancestry":"descendant"}),
+	)
+	.await;
+	upload(f, 1, &preparation, NEXT, files).await;
+	let sealed = post(f, 1, &preparation, "seal-inventory", json!({"protocol_version":4})).await;
+	assert_eq!(sealed["outcome"]["kind"], "successor_prepared", "{sealed}");
+	let impact = phase(f, 1, "review:survey:v1").await;
+	post(
+		f,
+		1,
+		&impact,
+		"pin-target",
+		json!({"protocol_version":4,"commit_sha":NEXT,"baseline_ancestry":"none"}),
+	)
+	.await;
+	impact
+}
+
+#[tokio::test]
+async fn a_unit_that_lost_a_ref_is_not_carried_on_its_surviving_path_alone() {
+	let f = memory(ReviewPolicy { carry_change_limit_percent: 100, ..ReviewPolicy::default() });
+	let survey = bootstrap_files(&f, &[(X_RS, SHA), (Z_RS, SHA)]).await;
+	let former = post(
+		&f,
+		0,
+		&survey,
+		"review-units",
+		json!({"protocol_version":4,"client_review_unit_key":"pair",
+		"title":"Boundary across files","objective":"Trace the boundary","priority_band":"normal",
+		"source_refs":[{"path":"z.rs"},{"path":"x.rs"}],"depends_on_review_unit_ids":[],
+		"closure_criteria":"Account for callers"}),
+	)
+	.await["review_unit_id"]
+		.as_i64()
+		.unwrap();
+	reviewed_on(&f, &survey, former, "z.rs").await;
+	post(
+		&f,
+		0,
+		&survey,
+		"inventory-dispositions",
+		json!({"protocol_version":4,
+		"client_inventory_disposition_key":"map-x","source_path":"x.rs","expected_revision":0,
+		"disposition":"mapped","mappings":[{"review_unit_id":former,"assignment_epoch":0}]}),
+	)
+	.await;
+	let impact = impact_after(&f, &survey, &[(Z_RS, CHANGED)]).await;
+	let unit = scalar(
+		&f,
+		&format!(
+			"SELECT review_unit_id FROM review_units WHERE carried_from_review_unit_id={former}"
+		),
+	);
+	let epoch = scalar(
+		&f,
+		&format!("SELECT assignment_epoch FROM review_units WHERE review_unit_id={unit}"),
+	);
+	let receipt = post(
+		&f,
+		1,
+		&impact,
+		"review-unit-classifications",
+		classification(
+			"two-symbols",
+			unit,
+			u64::try_from(epoch).unwrap(),
+			json!({"kind":"carry","rationale":"Still guarded","current_refs":[
+				{"path":"z.rs","symbol":"check"},{"path":"z.rs","symbol":"guard"}]}),
+		),
+	)
+	.await;
+	assert_eq!(
+		receipt["accepted"], "re_review",
+		"refs on the surviving path name no replacement for the removed one: {receipt}"
+	);
+}
+
+#[tokio::test]
+async fn verification_reviewed_at_the_same_commit_is_leased_after_a_fresh_successor() {
+	let f = memory(ReviewPolicy::default());
+	let finding = blocked_verification(&f, "requires_successor").await;
+	assert!(matches!(
+		request(
+			&f,
+			loupe_storage::campaigns::Trigger::Manual,
+			Some(SHA),
+			campaign::KindHint::Incremental,
+			true
+		),
+		campaign::Opened::Created { .. }
+	));
+	let survey = phase(&f, 0, "review:survey:v1").await;
+	assert_eq!(pin(&f, 0, &survey).await["successor"]["mode"], "upload");
+	upload(&f, 0, &survey, SHA, &[(Z_RS, SHA)]).await;
+	post(&f, 0, &survey, "seal-inventory", json!({"protocol_version":4})).await;
+	post(
+		&f,
+		0,
+		&survey,
+		"publish-profile",
+		json!({"protocol_version":4,"profile":{"scope":"fresh acceptance"}}),
+	)
+	.await;
+	let unit = unit(&f, &survey, "fresh").await;
+	reviewed_on(&f, &survey, unit, "z.rs").await;
+	post(&f, 0, &survey, "finalize-survey", terminal_survey()).await;
+	let active = scalar(&f, "SELECT generation_id FROM review_generations WHERE state='active'");
+	assert_eq!(
+		scalar(
+			&f,
+			&format!("SELECT profile_version FROM review_generations WHERE generation_id={active}")
+		),
+		2,
+		"the fresh successor publishes the next profile"
+	);
+	assert_eq!(
+		scalar(&f, &format!("SELECT COUNT(*) FROM finding_verification_intents WHERE finding_id={finding} AND state='pending' AND generation_id={active}")),
+		1
+	);
+	let verify = claim(&f, 2, &[], &["review:verify:v1"]).await.expect("verification is leased");
+	assert_eq!(verify.payload["kind"], "review_verify");
+	assert_eq!(verify.payload["finding"]["finding_id"], finding, "{}", verify.payload);
+	post(
+		&f,
+		2,
+		&verify,
+		"pin-target",
+		json!({"protocol_version":4,"commit_sha":SHA,"baseline_ancestry":"none"}),
+	)
+	.await;
+	let mut independent = evidence();
+	independent["l2_argument"]["reachable_path"] =
+		json!("Independent tracing confirms the remote caller reaches allocation");
+	let verified = post(
+		&f,
+		2,
+		&verify,
+		"finalize-verification",
+		json!({"protocol_version":4,"payload":{"version":1,"verdict":"verified",
+			"established_rung":"L2","e2e_applicability":"not_applicable","e2e_rationale":"Source-only review",
+			"evidence":independent,"notes":"Independent verifier"}}),
+	)
+	.await;
+	assert_eq!(verified["receipt"]["summary"]["finding_state"], "confirmed", "{verified}");
+}
+
+#[tokio::test]
+async fn retiring_a_unit_reviews_its_declared_dependants_again() {
+	let f = memory(ReviewPolicy { carry_change_limit_percent: 100, ..ReviewPolicy::default() });
+	let survey = bootstrap_files(&f, &[(W_RS, SHA), (Z_RS, SHA)]).await;
+	let touched = unit_on(&f, &survey, "touched", "z.rs", &[]).await;
+	let caller = unit_on(&f, &survey, "caller", "w.rs", &[touched]).await;
+	for (unit, path) in [(touched, "z.rs"), (caller, "w.rs")] {
+		reviewed_on(&f, &survey, unit, path).await;
+	}
+	let impact = impact_after(&f, &survey, &[(W_RS, SHA), (Z_RS, CHANGED)]).await;
+	let successor = |former: i64| {
+		scalar(&f, &format!("SELECT review_unit_id FROM review_units WHERE carried_from_review_unit_id={former}"))
+	};
+	let (retired, dependant) = (successor(touched), successor(caller));
+	let epoch = scalar(
+		&f,
+		&format!("SELECT assignment_epoch FROM review_units WHERE review_unit_id={retired}"),
+	);
+	let receipt = post(
+		&f,
+		1,
+		&impact,
+		"review-unit-classifications",
+		classification(
+			"retire",
+			retired,
+			u64::try_from(epoch).unwrap(),
+			json!({"kind":"retire","rationale":"The guard was removed"}),
+		),
+	)
+	.await;
+	assert_eq!(receipt["accepted"], "retire", "{receipt}");
+	assert_eq!(receipt["dependants_re_reviewed"], 1, "{receipt}");
+	assert_eq!(
+		scalar(&f, &format!("SELECT COUNT(*) FROM review_units WHERE review_unit_id={dependant} AND impact_state='re_review'")),
+		1,
+		"a unit depending on a retired one is reviewed again"
+	);
+}
+
+#[tokio::test]
+async fn an_impact_survey_lists_and_reopens_carried_units_with_their_dependants() {
+	let f = memory(ReviewPolicy { carry_change_limit_percent: 100, ..ReviewPolicy::default() });
+	let (impact, guard, caller) = carried_units_successor(&f).await;
+	let (status, page) = get(&f, 1, &impact, "carried-review-units?query=.rs&limit=10").await;
+	assert_eq!(status, StatusCode::OK, "{page}");
+	let mut listed: Vec<i64> = page["units"]
+		.as_array()
+		.unwrap()
+		.iter()
+		.map(|u| u["review_unit_id"].as_i64().unwrap())
+		.collect();
+	listed.sort();
+	assert_eq!(listed, [guard.min(caller), guard.max(caller)], "only carried units are listed");
+	let (_, page) = get(&f, 1, &impact, "carried-review-units?query=x.rs").await;
+	assert_eq!(page["units"].as_array().unwrap().len(), 1);
+	assert_eq!(page["units"][0]["review_unit_id"], guard);
+	let (status, _) = get(&f, 1, &impact, "carried-review-units?query=x.rs&limit=21").await;
+	assert_eq!(status, StatusCode::BAD_REQUEST);
+	let reopen = json!({"protocol_version":4,"client_reopen_key":"pull-back",
+		"reopen":{"review_unit_id":guard,"reason":"The guard's caller changed"}});
+	let receipt = post(&f, 1, &impact, "carried-review-unit-reopenings", reopen.clone()).await;
+	assert_eq!(receipt["review_unit_id"], guard, "{receipt}");
+	assert_eq!(
+		receipt["dependants_re_reviewed"], 1,
+		"the declared dependant is reviewed again too"
+	);
+	assert!(receipt["invalidated_result_id"].is_i64());
+	assert_eq!(
+		post(&f, 1, &impact, "carried-review-unit-reopenings", reopen).await,
+		receipt,
+		"replayed by key"
+	);
+	for unit in [guard, caller] {
+		assert_eq!(
+			scalar(&f, &format!("SELECT COUNT(*) FROM review_units WHERE review_unit_id={unit} AND impact_state='re_review'")),
+			1
+		);
+		assert_eq!(
+			scalar(&f, &format!("SELECT COUNT(*) FROM review_unit_results WHERE review_unit_id={unit} AND invalidated=0")),
+			0,
+			"no carried result covers a unit reviewed again"
+		);
+	}
+	let (_, page) = get(&f, 1, &impact, "carried-review-units?query=.rs").await;
+	assert_eq!(page["units"], json!([]), "reopened units are no longer carried");
+	let touched = scalar(&f, "SELECT review_unit_id FROM review_units WHERE generation_id=(SELECT generation_id FROM review_generations WHERE state='active') AND impact_state='pending'");
+	assert_ne!(
+		post_status(
+			&f,
+			&impact,
+			"carried-review-unit-reopenings",
+			json!({"protocol_version":4,
+			"client_reopen_key":"touched","reopen":{"review_unit_id":touched,"reason":"Not carried"}})
+		)
+		.await,
+		StatusCode::OK,
+		"only a carried unit can be reopened"
+	);
 }
