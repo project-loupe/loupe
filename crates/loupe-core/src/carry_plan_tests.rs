@@ -30,11 +30,11 @@ const fn listed(path: &str) -> RefPath<'_> {
 }
 const SAME: &[RefPath<'static>] = &[listed("same")];
 const EDIT: &[RefPath<'static>] = &[listed("edit")];
-fn unit<'a>(id: i64, refs: &'a [RefPath<'a>], depends_on: &'a [i64]) -> PredecessorUnit<'a> {
+fn unit<'a>(id: i64, refs: &'a [RefPath<'a>], depends_on: &'a [i64]) -> PredecessorUnit<'a, 'a> {
 	PredecessorUnit { id, refs, inspected: &[], depends_on }
 }
 fn reasons(
-	units: &[PredecessorUnit<'_>], retired: &[i64], diff: &InventoryDiff<Agent>,
+	units: &[PredecessorUnit<'_, '_>], retired: &[i64], diff: &InventoryDiff<Agent>,
 ) -> Vec<Option<TouchReason>> {
 	let plans = plan_carry(units, retired, diff);
 	for (unit, plan) in units.iter().zip(&plans) {

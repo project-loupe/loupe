@@ -17,13 +17,15 @@ pub struct RefPath<'a> {
 	pub listed: bool,
 }
 
+/// The slices may be shorter lived than the paths they hold, which a plan
+/// keeps.
 #[derive(Clone, Copy)]
-pub struct PredecessorUnit<'a> {
+pub struct PredecessorUnit<'r, 'a> {
 	pub id: i64,
-	pub refs: &'a [RefPath<'a>],
+	pub refs: &'r [RefPath<'a>],
 	/// Paths the latest conclusive result inspected, if there is one.
-	pub inspected: &'a [RefPath<'a>],
-	pub depends_on: &'a [i64],
+	pub inspected: &'r [RefPath<'a>],
+	pub depends_on: &'r [i64],
 }
 
 /// The fate of each ref, in the order given.
@@ -144,7 +146,7 @@ pub fn forces_re_review<S: Source>(diff: &InventoryDiff<S>) -> bool {
 /// retired dependency is dropped, one that neither names touches its
 /// dependants.
 pub fn plan_carry<'a, S: Source>(
-	units: &[PredecessorUnit<'a>], retired: &[i64], diff: &'a InventoryDiff<S>,
+	units: &[PredecessorUnit<'_, 'a>], retired: &[i64], diff: &'a InventoryDiff<S>,
 ) -> Vec<UnitPlan<'a>> {
 	let forced = forces_re_review(diff);
 	let mut by_id: Vec<(i64, usize)> =
