@@ -26,6 +26,8 @@ pub enum CandidateKind {
 	FindingIntent,
 	ExactSurveyBatch,
 	OrdinarySurvey,
+	/// The next impact survey of an active successor; `id` is the generation.
+	ImpactSurvey,
 }
 
 // debug-ok: candidate metadata is numeric or closed; the job kind redacts unknown text.
@@ -77,6 +79,7 @@ fn row(row: &Row<'_>) -> rusqlite::Result<Candidate> {
 		2 => CandidateKind::FindingIntent,
 		3 => CandidateKind::ExactSurveyBatch,
 		4 => CandidateKind::OrdinarySurvey,
+		5 => CandidateKind::ImpactSurvey,
 		_ => return Err(rusqlite::Error::InvalidQuery),
 	};
 	let kind = match row.get_ref(5)?.as_str()? {
@@ -123,6 +126,26 @@ pub fn ranked<S: Source>(db: &crate::Db, req: &Request<'_, S>) -> Result<Vec<Can
 }
 
 /// Storage-only leaf for the claim owner's existing IMMEDIATE transaction.
+/// Whether a candidate's recipe may run on its campaign and generation, over
+/// the candidate columns `source`, `kind`, `survey_recipe`, `campaign_recipe`,
+/// `generation_id`, `generation_state`, `predecessor_generation_id`,
+/// `carry_basis`, `generation_commit_sha`, `target_commit_sha` and `ready`.
+/// The server's recipe support decides the same for a leased job.
+pub const RECIPE_ADMITTED: &str = "CASE
+ WHEN source=0 AND kind='survey' THEN CASE
+ WHEN survey_recipe IN('reconciliation','corroboration') THEN 0
+ WHEN survey_recipe='bootstrap' THEN (campaign_recipe='bootstrap' AND (generation_id IS NULL OR (generation_state='building' AND predecessor_generation_id IS NULL AND generation_commit_sha=target_commit_sha)))
+ OR (campaign_recipe='incremental' AND generation_state='building' AND predecessor_generation_id IS NOT NULL AND carry_basis IS NOT NULL AND carry_basis<>'carried' AND generation_commit_sha=target_commit_sha)
+ WHEN survey_recipe='prepare_successor' THEN campaign_recipe='incremental' AND generation_state='building' AND predecessor_generation_id IS NOT NULL AND carry_basis IS NULL AND generation_commit_sha=target_commit_sha
+ WHEN survey_recipe='incremental' THEN campaign_recipe='incremental' AND (generation_id IS NULL OR (generation_state='active' AND generation_commit_sha=target_commit_sha AND ready))
+ WHEN survey_recipe='coverage' THEN generation_state='active' AND generation_commit_sha=target_commit_sha AND ready
+ WHEN survey_recipe='impact' THEN campaign_recipe='incremental' AND generation_state='active' AND predecessor_generation_id IS NOT NULL AND carry_basis='carried' AND generation_commit_sha=target_commit_sha AND ready
+ ELSE 1 END
+ WHEN kind IN('drilldown','verify') THEN ready AND generation_commit_sha=target_commit_sha
+ AND (generation_state='active' OR (generation_state='building' AND ((predecessor_generation_id IS NULL AND campaign_recipe='bootstrap')
+ OR (predecessor_generation_id IS NOT NULL AND campaign_recipe='incremental' AND carry_basis IS NOT NULL AND carry_basis<>'carried'))))
+ ELSE ready AND generation_state='active' AND generation_commit_sha=target_commit_sha END";
+
 pub(crate) fn ranked_raw<S: Source>(
 	tx: &Connection, req: &Request<'_, S>,
 ) -> Result<Vec<Candidate>> {
@@ -205,6 +228,12 @@ WITH active AS (
  WHERE g.state='active'
  AND NOT EXISTS(SELECT 1 FROM jobs j WHERE j.campaign_id=c.campaign_id AND j.kind='survey' AND j.state='queued'
  AND NOT EXISTS(SELECT 1 FROM survey_continuation_batches b WHERE b.admitted_job_id=j.id))
+ UNION ALL
+ SELECT 5,g.generation_id,g.repo_id,c.campaign_id,g.generation_id,'survey','high',0,COALESCE(g.activated_at,g.created_at),NULL,NULL,0,NULL,NULL
+ FROM review_generations g JOIN review_campaigns c ON c.generation_id=g.generation_id AND c.repo_id=g.repo_id
+ WHERE g.state='active' AND {needs_impact}
+ AND NOT EXISTS(SELECT 1 FROM jobs j WHERE j.campaign_id=c.campaign_id AND j.kind='survey' AND j.state IN('queued','leased')
+  AND json_valid(j.recipe) AND json_extract(j.recipe,'$.recipe')='impact')
 ), context AS (
  SELECT q.*,c.state AS campaign_state,c.deadline_at,c.recipe AS campaign_recipe,
  c.target_commit_sha,c.generation_id AS campaign_generation,c.version,c.max_attempts,
@@ -242,19 +271,7 @@ WITH active AS (
  OR (general_spent+urgent_spent+verification_spent<job_cap AND (
  general_spent<job_cap-urgent_cap-verify_cap OR (kind='verify' AND verification_spent<verify_cap)
  OR (stored_band='urgent' AND kind IN('verify','drilldown') AND urgent_spent<urgent_cap))))
- AND CASE
- WHEN source=0 AND kind='survey' THEN CASE
- WHEN survey_recipe IN('reconciliation','corroboration') THEN 0
- WHEN survey_recipe='bootstrap' THEN (campaign_recipe='bootstrap' AND (generation_id IS NULL OR (generation_state='building' AND predecessor_generation_id IS NULL)))
- OR (campaign_recipe='incremental' AND generation_state='building' AND predecessor_generation_id IS NOT NULL AND carry_basis IS NOT NULL AND carry_basis<>'carried')
- WHEN survey_recipe='prepare_successor' THEN campaign_recipe='incremental' AND generation_state='building' AND predecessor_generation_id IS NOT NULL AND carry_basis IS NULL AND generation_commit_sha=target_commit_sha
- WHEN survey_recipe='incremental' THEN campaign_recipe='incremental' AND (generation_id IS NULL OR (generation_state='active' AND generation_commit_sha=target_commit_sha AND ready))
- WHEN survey_recipe='coverage' THEN generation_state='active' AND generation_commit_sha=target_commit_sha AND ready
- ELSE 1 END
- WHEN kind IN('drilldown','verify') THEN ready AND generation_commit_sha=target_commit_sha
- AND (generation_state='active' OR (generation_state='building' AND ((predecessor_generation_id IS NULL AND campaign_recipe='bootstrap')
- OR (predecessor_generation_id IS NOT NULL AND campaign_recipe='incremental' AND carry_basis IS NOT NULL AND carry_basis<>'carried'))))
- ELSE ready AND generation_state='active' AND generation_commit_sha=target_commit_sha END
+ AND {recipe_admitted}
  )
 ), ranked AS (
  SELECT q.*,
@@ -280,7 +297,9 @@ ORDER BY promoted DESC,CASE WHEN promoted THEN created_at ELSE 0 END,rank_band,a
  CASE WHEN campaign_id IS NULL THEN 0 ELSE last_claim_seq END,
  rank_score DESC,created_at,source,id LIMIT :limit
 "#,
-		needs_work = *review_units::UNIT_NEEDS_WORK
+		needs_work = *review_units::UNIT_NEEDS_WORK,
+		needs_impact = *review_units::GENERATION_NEEDS_IMPACT,
+		recipe_admitted = RECIPE_ADMITTED,
 	);
 	let mut statement = tx.prepare(&sql)?;
 	Ok(statement.query_map(named_params! {

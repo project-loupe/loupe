@@ -8,11 +8,12 @@ use loupe_server::fuzz_support::{
 
 use crate::utils::test_logger;
 
-const RECIPES: [RecipeKind; 8] = [
+const RECIPES: [RecipeKind; 9] = [
 	RecipeKind::Bootstrap,
 	RecipeKind::Coverage,
 	RecipeKind::Incremental,
 	RecipeKind::PrepareSuccessor,
+	RecipeKind::Impact,
 	RecipeKind::Reconciliation,
 	RecipeKind::Corroboration,
 	RecipeKind::Drilldown,
@@ -52,6 +53,8 @@ enum Gen {
 	UndecidedSuccessor,
 	/// Same-commit building successor sealed on a fresh basis.
 	FreshSuccessor,
+	/// Same-commit active successor that was carried.
+	CarriedActive,
 }
 
 struct Row {
@@ -130,6 +133,12 @@ const TABLE: &[Row] = &[
 		generation: Gen::FreshSuccessor,
 		unpinned_checkout_only: false,
 	},
+	Row {
+		recipes: &[RecipeKind::Impact],
+		campaigns: &[CampaignRecipe::Incremental],
+		generation: Gen::CarriedActive,
+		unpinned_checkout_only: false,
+	},
 ];
 
 fn row_matches(row: &Row, recipe: RecipeKind, facts: &SupportFacts) -> bool {
@@ -144,6 +153,12 @@ fn row_matches(row: &Row, recipe: RecipeKind, facts: &SupportFacts) -> bool {
 				&& g.state == GenerationState::Building
 				&& g.predecessor_present
 				&& g.basis.is_none()
+		},
+		(Gen::CarriedActive, Some(g)) => {
+			g.commits_equal
+				&& g.state == GenerationState::Active
+				&& g.predecessor_present
+				&& g.basis == Some(CarryBasis::Carried)
 		},
 		(Gen::FreshSuccessor, Some(g)) => {
 			g.commits_equal

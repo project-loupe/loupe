@@ -885,6 +885,7 @@ pub(crate) fn test_policy(
 					&& g.predecessor.is_some()
 					&& g.carry_basis.is_none()
 			},
+			RecipeDecision::Impact => active && g.predecessor.is_some(),
 			RecipeDecision::Drilldown | RecipeDecision::Verify => active || bootstrap,
 		};
 		if !supported {

@@ -179,6 +179,88 @@ pub fn delivery(
 				};
 				LeasePayload::ReviewSurvey(Box::new(ReviewSurveyLease { provenance, context }))
 			},
+			PhaseSubject::Impact(subject) => {
+				let generation = generation.ok_or_else(incompatible)?;
+				let (predecessor, predecessor_commit) = subject.predecessor;
+				let id = |id: i64| ReviewId::try_from(id).map_err(|_| incompatible());
+				let list = |refs: Vec<loupe_core::text::SourceRef<Agent>>| {
+					LeaseList::new(refs).map_err(|_| incompatible())
+				};
+				let units = subject
+					.units
+					.into_iter()
+					.map(|impact| -> Result<_> {
+						let unit = impact.unit;
+						Ok(ImpactReviewUnit {
+							review_unit_id: id(unit.id)?,
+							assignment_epoch: unit.epoch.try_into().map_err(|_| incompatible())?,
+							title: unit.title,
+							objective: unit.objective,
+							source_refs: list(unit.source_refs.as_slice().to_vec())?,
+							removed_refs: list(impact.removed_refs)?,
+							moved_refs: LeaseList::new(
+								impact
+									.moved_refs
+									.into_iter()
+									.map(|(old, new)| MovedSourceRef { old, new })
+									.collect(),
+							)
+							.map_err(|_| incompatible())?,
+							dependants: LeaseList::new(
+								impact
+									.dependants
+									.into_iter()
+									.map(id)
+									.collect::<Result<Vec<_>>>()?,
+							)
+							.map_err(|_| incompatible())?,
+							prior_conclusion: impact
+								.prior_conclusion
+								.map(|(result, disposition)| -> Result<_> {
+									Ok(PriorConclusion { result_id: id(result)?, disposition })
+								})
+								.transpose()?,
+						})
+					})
+					.collect::<Result<Vec<_>>>()?;
+				let changed = subject
+					.changed_paths
+					.into_iter()
+					.map(|path| {
+						use loupe_storage::inventory::PathChangeKind as K;
+						let changed = ChangedPath {
+							kind: match path.kind {
+								K::Added => PathChangeKind::Added,
+								K::Changed => PathChangeKind::Changed,
+								K::Deleted => PathChangeKind::Deleted,
+								K::Moved => PathChangeKind::Moved,
+							},
+							old_path: path.old,
+							new_path: path.new,
+						};
+						changed.validate().map_err(|_| incompatible())?;
+						Ok(changed)
+					})
+					.collect::<Result<Vec<_>>>()?;
+				LeasePayload::ReviewSurvey(Box::new(ReviewSurveyLease {
+					provenance,
+					context: ReviewSurveyContext::Impact {
+						generation,
+						predecessor: ReviewGeneration {
+							generation_id: id(predecessor)?,
+							commit_sha: predecessor_commit,
+						},
+						profile: profile.ok_or_else(incompatible)?,
+						assignments: LeaseList::new(units)
+							.and_then(ImpactAssignments::try_from)
+							.map_err(|_| incompatible())?,
+						changed_paths: ChangedPaths {
+							entries: LeaseList::new(changed).map_err(|_| incompatible())?,
+							truncated: subject.truncated,
+						},
+					},
+				}))
+			},
 			PhaseSubject::Lead { id, commit, evidence } => {
 				LeasePayload::ReviewDrilldown(Box::new(ReviewDrilldownLease {
 					provenance,

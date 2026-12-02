@@ -20,6 +20,7 @@ enum SurveyRecipe {
 	Coverage,
 	Incremental,
 	PrepareSuccessor,
+	Impact,
 	Reconciliation,
 	Corroboration,
 }
@@ -72,6 +73,7 @@ impl Recipe {
 			Self::Survey { recipe: SurveyRecipe::Coverage, .. } => K::Coverage,
 			Self::Survey { recipe: SurveyRecipe::Incremental, .. } => K::Incremental,
 			Self::Survey { recipe: SurveyRecipe::PrepareSuccessor, .. } => K::PrepareSuccessor,
+			Self::Survey { recipe: SurveyRecipe::Impact, .. } => K::Impact,
 			Self::Survey { recipe: SurveyRecipe::Reconciliation, .. } => K::Reconciliation,
 			Self::Survey { recipe: SurveyRecipe::Corroboration, .. } => K::Corroboration,
 			Self::Drilldown { .. } => K::Drilldown,
@@ -107,6 +109,7 @@ pub(crate) mod support {
 		Coverage,
 		Incremental,
 		PrepareSuccessor,
+		Impact,
 		Reconciliation,
 		Corroboration,
 		Drilldown,
@@ -162,6 +165,12 @@ pub(crate) mod support {
 		match recipe {
 			RecipeKind::Bootstrap => bootstrap,
 			RecipeKind::PrepareSuccessor => successor && generation.basis.is_none(),
+			RecipeKind::Impact => {
+				active
+					&& generation.predecessor_present
+					&& facts.campaign == CampaignRecipe::Incremental
+					&& generation.basis == Some(CarryBasis::Carried)
+			},
 			RecipeKind::Coverage => active,
 			RecipeKind::Incremental => active && facts.campaign == CampaignRecipe::Incremental,
 			RecipeKind::Reconciliation | RecipeKind::Corroboration => false,
@@ -230,15 +239,18 @@ pub fn admission_policy(
 			.and_then(|raw| serde_json::from_str::<Recipe>(raw.expose()).ok())
 			.ok_or(CallbackError::Incompatible(Incompatibility::InvalidData))?,
 		RecipeInput::Planned(decision) => match decision {
-			D::Bootstrap | D::Coverage | D::Incremental | D::PrepareSuccessor => Recipe::Survey {
-				_version: Version1,
-				_assignment_key: AssignmentKey::Ordinary,
-				recipe: match decision {
-					D::Bootstrap => SurveyRecipe::Bootstrap,
-					D::Coverage => SurveyRecipe::Coverage,
-					D::PrepareSuccessor => SurveyRecipe::PrepareSuccessor,
-					_ => SurveyRecipe::Incremental,
-				},
+			D::Bootstrap | D::Coverage | D::Incremental | D::PrepareSuccessor | D::Impact => {
+				Recipe::Survey {
+					_version: Version1,
+					_assignment_key: AssignmentKey::Ordinary,
+					recipe: match decision {
+						D::Bootstrap => SurveyRecipe::Bootstrap,
+						D::Coverage => SurveyRecipe::Coverage,
+						D::PrepareSuccessor => SurveyRecipe::PrepareSuccessor,
+						D::Impact => SurveyRecipe::Impact,
+						_ => SurveyRecipe::Incremental,
+					},
+				}
 			},
 			D::Drilldown => Recipe::Drilldown { _version: Version1 },
 			D::Verify => Recipe::Verify { _version: Version1 },
@@ -255,6 +267,7 @@ pub fn admission_policy(
 		Recipe::Survey { recipe: SurveyRecipe::Coverage, .. } => D::Coverage,
 		Recipe::Survey { recipe: SurveyRecipe::Incremental, .. } => D::Incremental,
 		Recipe::Survey { recipe: SurveyRecipe::PrepareSuccessor, .. } => D::PrepareSuccessor,
+		Recipe::Survey { recipe: SurveyRecipe::Impact, .. } => D::Impact,
 		Recipe::Drilldown { .. } => D::Drilldown,
 		Recipe::Verify { .. } => D::Verify,
 		Recipe::Survey { .. } => {

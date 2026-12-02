@@ -465,6 +465,18 @@ pub fn admit_phase_response(route: &str, status: axum::http::StatusCode, bytes: 
 		},
 		"limits" => response().validate(PhaseLimitsResponseDecoder).is_ok(),
 		"lead-candidates" => response().validate_carrying(CandidatesResponseDecoder).is_ok(),
+		"review-unit-classifications" => response()
+			.validate(loupe_proto::review_impact::ClassifyReviewUnitResponseDecoder)
+			.is_ok(),
+		"carried-review-unit-reopenings" => response()
+			.validate(loupe_proto::review_impact::ReopenCarriedReviewUnitResponseDecoder)
+			.is_ok(),
+		"changed-paths" => response()
+			.validate_carrying(loupe_proto::review_impact::ChangedPathsResponseDecoder)
+			.is_ok(),
+		"carried-review-units" => response()
+			.validate_carrying(loupe_proto::review_impact::CarriedUnitsResponseDecoder)
+			.is_ok(),
 		// Shared legacy routes and the routes of other phases are not checked.
 		_ => return,
 	};

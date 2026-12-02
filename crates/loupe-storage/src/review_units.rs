@@ -16,8 +16,27 @@ pub const UNIT_COVERED: &str = crate::review_coverage::ordinary_result!(
 );
 /// Ordinary scheduling eligibility, composed from the same evidence predicate.
 pub static UNIT_NEEDS_WORK: LazyLock<String> = LazyLock::new(|| {
-	format!("u.status='open' AND u.stale=0 AND NOT EXISTS(SELECT 1 FROM review_unit_holds h WHERE h.review_unit_id=u.review_unit_id) AND NOT EXISTS(SELECT 1 FROM job_assigned_review_units a JOIN jobs j ON j.id=a.job_id WHERE a.review_unit_id=u.review_unit_id AND j.state IN ('queued','leased')) AND NOT ({UNIT_COVERED})")
+	format!("u.status='open' AND u.stale=0 AND u.impact_state IS NOT 'pending' AND NOT EXISTS(SELECT 1 FROM review_unit_holds h WHERE h.review_unit_id=u.review_unit_id) AND NOT EXISTS(SELECT 1 FROM job_assigned_review_units a JOIN jobs j ON j.id=a.job_id WHERE a.review_unit_id=u.review_unit_id AND j.state IN ('queued','leased')) AND NOT ({UNIT_COVERED})")
 });
+/// A touched unit awaiting classification by an impact survey, over `u`.
+pub(crate) const UNIT_NEEDS_IMPACT: &str = "u.status='open' AND u.stale=0 AND u.impact_state='pending' AND NOT EXISTS(SELECT 1 FROM job_assigned_review_units a JOIN jobs j ON j.id=a.job_id WHERE a.review_unit_id=u.review_unit_id AND j.state IN ('queued','leased'))";
+/// Impact work remains in generation `g`: a touched unit awaits
+/// classification, or an added, changed or moved path is unresolved.
+pub(crate) static GENERATION_NEEDS_IMPACT: LazyLock<String> = LazyLock::new(|| {
+	format!("(g.predecessor_generation_id IS NOT NULL AND g.carry_basis='carried' AND (EXISTS(SELECT 1 FROM review_units u WHERE u.generation_id=g.generation_id AND {UNIT_NEEDS_IMPACT})
+	 OR EXISTS(SELECT 1 FROM generation_path_changes pc JOIN generation_inventory i ON i.generation_id=pc.generation_id AND i.raw_path=pc.new_path
+	 WHERE pc.generation_id=g.generation_id AND pc.handled=0 AND pc.kind IN('added','changed','moved') AND i.disposition='unresolved' AND i.manifest_position IS NOT NULL)))")
+});
+
+/// A touched unit that can no longer be classified is reviewed again:
+/// pending impact work never blocks a unit on its own.
+pub(crate) fn settle_impact_raw(tx: &Connection, generation: i64) -> Result<usize> {
+	Ok(tx.execute(
+		"UPDATE review_units SET impact_state='re_review' WHERE generation_id=?1 AND impact_state='pending'",
+		[generation],
+	)?)
+}
+
 string_enum!(Status { Open=>"open", Deferred=>"deferred", Retired=>"retired" });
 string_enum!(Priority { Urgent=>"urgent", High=>"high", Normal=>"normal", Background=>"background" });
 string_enum!(ImpactState { Pending=>"pending", Carry=>"carry", ReReview=>"re_review", Retire=>"retire" });

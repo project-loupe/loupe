@@ -65,7 +65,9 @@ macro_rules! result_is_current {
 		  r.inspected_refs,r.counterevidence,r.proof_gaps,r.corroborates_review_unit_result_id,r.corroborates_inventory_exclusion_id,r.source)
 		  =CASE WHEN r.origin_review_unit_id IS NULL THEN u.assignment_epoch ELSE r.origin_assignment_epoch END
 		 AND (r.origin_review_unit_id IS NULL OR (r.carry_depth>0 AND r.carried_refs IS NOT NULL
-		  AND u.assignment_epoch=0 AND u.created_by_job_id=r.produced_by_job_id))
+		  AND ((u.assignment_epoch=0 AND u.created_by_job_id=r.produced_by_job_id)
+		   OR EXISTS(SELECT 1 FROM job_assigned_review_units a WHERE a.job_id=r.produced_by_job_id
+		    AND a.review_unit_id=u.review_unit_id AND a.assignment_epoch=u.assignment_epoch))))
 		 AND EXISTS(SELECT 1 FROM jobs producer WHERE producer.id=r.produced_by_job_id
 		  AND producer.kind='survey' AND producer.repo_id=g.repo_id AND producer.generation_id=g.generation_id
 		  AND producer.workflow_contract_version=2 AND producer.head_sha=g.generation_commit_sha

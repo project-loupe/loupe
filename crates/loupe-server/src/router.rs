@@ -83,6 +83,10 @@ pub fn router(state: AppState) -> Router {
 		.route("/v1/jobs/{id}/finalize-verification", post(routes::review_verification::finalize))
 		.route("/v1/jobs/{id}/limits", get(routes::review_context::limits))
 		.route("/v1/jobs/{id}/lead-candidates", get(routes::review_context::candidates))
+		.route("/v1/jobs/{id}/review-unit-classifications", post(routes::review_impact::classify))
+		.route("/v1/jobs/{id}/carried-review-unit-reopenings", post(routes::review_impact::reopen))
+		.route("/v1/jobs/{id}/changed-paths", get(routes::review_impact::changed_paths))
+		.route("/v1/jobs/{id}/carried-review-units", get(routes::review_impact::carried_units))
 		.route_layer(axum::middleware::from_fn(auth::require_worker));
 
 	let authed = Router::new()

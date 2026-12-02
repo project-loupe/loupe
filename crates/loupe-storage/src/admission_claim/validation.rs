@@ -77,7 +77,7 @@ pub(crate) fn source(candidate: &crate::admission_candidates::Candidate) -> Sour
 		K::LeadIntent => Source::Lead(candidate.id),
 		K::FindingIntent => Source::Finding(candidate.id),
 		K::ExactSurveyBatch => Source::Batch(candidate.id),
-		K::OrdinarySurvey => Source::Ordinary(candidate.id),
+		K::OrdinarySurvey | K::ImpactSurvey => Source::Ordinary(candidate.id),
 	}
 }
 pub(super) struct Planned {

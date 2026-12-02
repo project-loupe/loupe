@@ -39,6 +39,7 @@ mod drilldown;
 mod envelope;
 mod evidence;
 mod host;
+mod impact;
 mod inventory;
 mod lifecycle;
 mod survey;
@@ -53,6 +54,10 @@ pub use evidence::{
 	UnitResultCheckpointReceipt,
 };
 pub(crate) use host::prepare_successor_raw;
+pub use impact::{
+	CarriedPage, CarriedUnit, ChangedPage, Classification, ClassificationReceipt, ImpactKind,
+	Reopening, ReopeningReceipt,
+};
 pub use terminal::{
 	ContinuationBlockReason, ContinuationSummary, SurveyCoverage, SurveyFinalization, SurveySummary,
 };

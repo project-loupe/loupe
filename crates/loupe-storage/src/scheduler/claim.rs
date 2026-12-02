@@ -227,9 +227,15 @@ pub(crate) fn initialize_ordinary_batch(
 	let mut resumed = batch_exists;
 	if !batch_exists && !is_bootstrap(&job) {
 		// Even an empty batch is recorded. A retry cannot select newly added work.
+		// An impact survey classifies touched units, up to 32 per job.
+		let (needs_work, limit) = if is_recipe(&job, "impact") {
+			(review_units::UNIT_NEEDS_IMPACT, 32)
+		} else {
+			(review_units::UNIT_NEEDS_WORK.as_str(), survey_units_per_job)
+		};
 		resumed = checkpoints::initialize_survey_batch(tx, job.repo_id, job.id, now, |tx| {
-			let units = tx.prepare(&format!("SELECT u.review_unit_id,u.assignment_epoch FROM review_units u JOIN review_generations g ON g.generation_id=u.generation_id WHERE u.generation_id=?1 AND {} ORDER BY CASE u.priority_band WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 WHEN 'normal' THEN 2 ELSE 3 END,u.created_at,u.review_unit_id LIMIT ?2",*review_units::UNIT_NEEDS_WORK))?
-				.query_map(params![generation,survey_units_per_job],|r|Ok(review_units::Assignment{unit_id:r.get(0)?,expected_epoch:r.get(1)?}))?.collect::<rusqlite::Result<Vec<_>>>()?;
+			let units = tx.prepare(&format!("SELECT u.review_unit_id,u.assignment_epoch FROM review_units u JOIN review_generations g ON g.generation_id=u.generation_id WHERE u.generation_id=?1 AND {needs_work} ORDER BY CASE u.priority_band WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 WHEN 'normal' THEN 2 ELSE 3 END,u.created_at,u.review_unit_id LIMIT ?2"))?
+				.query_map(params![generation,limit],|r|Ok(review_units::Assignment{unit_id:r.get(0)?,expected_epoch:r.get(1)?}))?.collect::<rusqlite::Result<Vec<_>>>()?;
 			review_units::assign_selected(tx, job.repo_id, job.id, &units)?;
 			Ok(())
 		})?;
@@ -240,10 +246,12 @@ pub(crate) fn initialize_ordinary_batch(
 }
 
 fn is_bootstrap(job: &JobRow) -> bool {
+	is_recipe(job, "bootstrap") || is_recipe(job, "prepare_successor")
+}
+
+fn is_recipe(job: &JobRow, recipe: &str) -> bool {
 	job.recipe
 		.as_ref()
-		.and_then(|recipe| serde_json::from_str::<serde_json::Value>(recipe.expose()).ok())
-		.is_some_and(|value| {
-			value["recipe"] == "bootstrap" || value["recipe"] == "prepare_successor"
-		})
+		.and_then(|raw| serde_json::from_str::<serde_json::Value>(raw.expose()).ok())
+		.is_some_and(|value| value["recipe"] == recipe)
 }

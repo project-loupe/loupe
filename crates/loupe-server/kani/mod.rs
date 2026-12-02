@@ -204,7 +204,7 @@ fn pick<T: Copy, const N: usize>(items: [T; N]) -> T {
 }
 
 // Bound: The whole closed domain, enumerated symbolically without loops:
-// 8 recipe kinds, 4 campaign recipes, no generation or one of 3 states with
+// 9 recipe kinds, 4 campaign recipes, no generation or one of 3 states with
 // predecessor and commit-equality flags and 8 carry bases (none or one of 7),
 // head presence and 4 access purposes.
 // The decision takes only these closed values, so this is exhaustive.
@@ -222,6 +222,7 @@ fn recipe_support_matches_spec() {
 		R::Coverage,
 		R::Incremental,
 		R::PrepareSuccessor,
+		R::Impact,
 		R::Reconciliation,
 		R::Corroboration,
 		R::Drilldown,
@@ -287,6 +288,14 @@ fn recipe_support_matches_spec() {
 		child && facts.campaign == C::Bootstrap && initial_building,
 		recipe == R::PrepareSuccessor && successor(false),
 		(recipe == R::Bootstrap || child) && successor(true),
+		recipe == R::Impact
+			&& facts.campaign == C::Incremental
+			&& generation.is_some_and(|g| {
+				g.commits_equal
+					&& g.state == G::Active
+					&& g.predecessor_present
+					&& g.basis == Some(B::Carried)
+			}),
 	];
 	let actual = supported(recipe, facts);
 	assert_eq!(actual, rows.iter().any(|row| *row));
@@ -299,5 +308,6 @@ fn recipe_support_matches_spec() {
 	kani::cover!(rows[6], "child on initial bootstrap building generation");
 	kani::cover!(rows[7], "successor preparation before its basis");
 	kani::cover!(rows[8], "bootstrap or child on a fresh successor");
+	kani::cover!(rows[9], "impact survey on a carried active successor");
 	kani::cover!(!actual, "denied context");
 }

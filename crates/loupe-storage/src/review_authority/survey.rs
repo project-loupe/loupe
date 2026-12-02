@@ -78,12 +78,18 @@ fn validate_producer(
 			return Err(incompatible());
 		}
 		// The evidence read already matched a carried payload to its origin
-		// columns. The producer carried it into a unit it created.
+		// columns. The producer carried it into a unit it created, or an
+		// impact survey carried it into a unit assigned to it.
 		if row.get::<_, Option<i64>>(4)?.is_some() {
 			let unit: i64 = row.get(3)?;
 			let refs = crate::ingress::optional_inspected_refs(row, 5)?.ok_or_else(incompatible)?;
+			let epoch: i64 = tx.query_row(
+				"SELECT assignment_epoch FROM review_units WHERE review_unit_id=?1",
+				[unit],
+				|r| r.get(0),
+			)?;
 			if payload.disposition == UnitResultDisposition::NeedsFollowUp
-				|| !owned_unit(tx, generation.generation_id, scope.job.id, unit, 0)?
+				|| !owned_unit(tx, generation.generation_id, scope.job.id, unit, epoch)?
 				|| unit_holds::get_hold_raw(tx, generation.repo_id, unit)?.is_some()
 			{
 				return Err(incompatible());
@@ -208,6 +214,26 @@ fn finalize(scope: &PhaseScope<'_, '_>, payload: &TerminalPayload) -> Result<Sur
 	}
 	let audit = terminal::audit(scope)?;
 	validate_producer(tx, scope, &generation)?;
+	// An impact survey leaves no touched unit unclassified: what it did not
+	// classify is reviewed again.
+	let impact: bool = tx.query_row(
+		"SELECT json_valid(recipe) AND json_extract(recipe,'$.recipe')='impact' FROM jobs WHERE id=?1",
+		[scope.job.id],
+		|r| r.get(0),
+	)?;
+	if impact {
+		tx.execute(
+			"UPDATE review_units SET impact_state='re_review' WHERE impact_state='pending' AND review_unit_id IN(
+			 SELECT a.review_unit_id FROM job_assigned_review_units a WHERE a.job_id=?1 AND a.completed=0)",
+			[scope.job.id],
+		)?;
+		// The survey was shown every changed path; one it left unresolved
+		// stays unresolved inventory for coverage work.
+		tx.execute(
+			"UPDATE generation_path_changes SET handled=1 WHERE generation_id=?1 AND handled=0",
+			[generation_id],
+		)?;
+	}
 	let mut summary = coverage(tx, &generation)?;
 	if generation.state == generations::State::Building {
 		activate_bootstrap(scope, &generation)?;

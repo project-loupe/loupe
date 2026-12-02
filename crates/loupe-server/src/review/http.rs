@@ -129,6 +129,10 @@ pub const PHASE_ROUTES: &[&str] = &[
 	"/v1/jobs/{id}/finalize-verification",
 	"/v1/jobs/{id}/limits",
 	"/v1/jobs/{id}/lead-candidates",
+	"/v1/jobs/{id}/review-unit-classifications",
+	"/v1/jobs/{id}/carried-review-unit-reopenings",
+	"/v1/jobs/{id}/changed-paths",
+	"/v1/jobs/{id}/carried-review-units",
 	"/v1/review-generations/{id}/reset",
 ];
 
@@ -156,6 +160,10 @@ pub fn is_phase_route(path: &str) -> bool {
 			| "/v1/jobs/{id}/finalize-verification"
 			| "/v1/jobs/{id}/limits"
 			| "/v1/jobs/{id}/lead-candidates"
+			| "/v1/jobs/{id}/review-unit-classifications"
+			| "/v1/jobs/{id}/carried-review-unit-reopenings"
+			| "/v1/jobs/{id}/changed-paths"
+			| "/v1/jobs/{id}/carried-review-units"
 			| "/v1/review-generations/{id}/reset"
 	)
 }
