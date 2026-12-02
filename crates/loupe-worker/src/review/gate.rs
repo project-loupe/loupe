@@ -14,13 +14,9 @@ pub(crate) enum SurveyTool {
 	Disposition,
 	Candidates,
 	Finalize,
-	#[cfg_attr(not(any(test, kani)), expect(dead_code, reason = "no catalog decodes it yet"))]
 	Classify,
-	#[cfg_attr(not(any(test, kani)), expect(dead_code, reason = "no catalog decodes it yet"))]
 	ListCarried,
-	#[cfg_attr(not(any(test, kani)), expect(dead_code, reason = "no catalog decodes it yet"))]
 	Reopen,
-	#[cfg_attr(not(any(test, kani)), expect(dead_code, reason = "no catalog decodes it yet"))]
 	ChangedPaths,
 }
 

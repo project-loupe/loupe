@@ -220,6 +220,9 @@ struct State {
 	receipt: Option<SurveyTerminalResponse<Server>>,
 	units_remaining: Option<u32>,
 	leads_remaining: Option<u32>,
+	/// An impact survey's touched units without a classification, as the
+	/// last classification reported.
+	unclassified: Option<u32>,
 }
 
 impl SurveySession {
@@ -311,6 +314,11 @@ impl SurveySession {
 		}
 	}
 
+	/// A classification reported `remaining` touched units unclassified.
+	pub fn record_unclassified(&self, remaining: u32) {
+		self.state().unclassified = Some(remaining);
+	}
+
 	pub fn record_lead_created(&self, lead_id: i64) {
 		let mut state = self.state();
 		if state.created_leads.insert(lead_id) {
@@ -370,11 +378,18 @@ impl SurveySession {
 		let state = self.state();
 		let count =
 			|value: Option<u32>| value.map_or_else(|| "unknown".to_owned(), |n| n.to_string());
-		let capacity = format!(
-			"review units remaining: {}; leads remaining: {}",
-			count(state.units_remaining),
-			count(state.leads_remaining),
-		);
+		let capacity = match self.recipe {
+			RecipeClass::Impact => format!(
+				"review units remaining: {}; unclassified touched units: {}",
+				count(state.units_remaining),
+				count(state.unclassified),
+			),
+			RecipeClass::Bootstrap | RecipeClass::Ordinary => format!(
+				"review units remaining: {}; leads remaining: {}",
+				count(state.units_remaining),
+				count(state.leads_remaining),
+			),
+		};
 		self.phase.status_line(now, Some(&capacity))
 	}
 }

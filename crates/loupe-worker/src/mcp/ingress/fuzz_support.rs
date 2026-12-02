@@ -114,6 +114,11 @@ pub(crate) fn survey_arguments_fixture(name: &str, args: &Value) -> Result<Argum
 }
 
 #[cfg(test)]
+pub(crate) fn impact_arguments_fixture(name: &str, args: &Value) -> Result<Arguments> {
+	catalog_fixture(Catalog::Impact, super::super::SURVEY_LOUPE_MCP_PROTOCOL_VERSION, name, args)
+}
+
+#[cfg(test)]
 pub(crate) fn drilldown_arguments_fixture(name: &str, args: &Value) -> Result<Arguments> {
 	catalog_fixture(
 		Catalog::Drilldown,
@@ -171,6 +176,16 @@ pub fn observe_survey_record(record: &[u8]) -> PhaseObservation {
 		Catalog::Survey,
 		super::super::SURVEY_LOUPE_MCP_PROTOCOL_VERSION,
 		survey_bytes,
+	)
+}
+
+/// One original record through the impact-survey catalog decoder.
+pub fn observe_impact_record(record: &[u8]) -> PhaseObservation {
+	observe_phase_record(
+		record,
+		Catalog::Impact,
+		super::super::SURVEY_LOUPE_MCP_PROTOCOL_VERSION,
+		impact_bytes,
 	)
 }
 
@@ -279,6 +294,29 @@ fn survey_bytes(arguments: Arguments) -> Vec<u8> {
 			})
 		},
 		_ => panic!("survey catalog decoded a legacy tool"),
+	};
+	encoded.unwrap_or_else(|_| panic!("decoder admitted arguments that do not serialize"))
+}
+
+fn impact_bytes(arguments: Arguments) -> Vec<u8> {
+	let encoded = match arguments {
+		Arguments::Classify(request) => {
+			assert_eq!(request.classification.assignment_epoch, 0, "the decoder set an epoch");
+			serde_json::to_vec(&*request)
+		},
+		Arguments::Reopen(request) => serde_json::to_vec(&*request),
+		Arguments::CarriedUnits(query) => {
+			assert!(query.validate().is_ok(), "decoder admitted an invalid carried-unit query");
+			Ok(query.query.expose().as_bytes().to_vec())
+		},
+		Arguments::ChangedPaths(query) => {
+			assert!(query.validate().is_ok(), "decoder admitted an invalid changed-path query");
+			serde_json::to_vec(&query)
+		},
+		Arguments::Lead(_) | Arguments::UnitResult(_) | Arguments::PublishProfile(_) => {
+			panic!("impact catalog decoded a tool it does not have")
+		},
+		other => return survey_bytes(other),
 	};
 	encoded.unwrap_or_else(|_| panic!("decoder admitted arguments that do not serialize"))
 }

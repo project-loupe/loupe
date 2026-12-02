@@ -8,6 +8,7 @@ use loupe_proto::review_api::{
 use loupe_proto::review_evidence::{
 	LeadCheckpointRequest, LeadOutcome, UnitResultCheckpointRequest,
 };
+use loupe_proto::review_impact::ImpactDecisionKind;
 use loupe_proto::review_inventory::{InventoryDispositionRequest, UnitMapping};
 use loupe_proto::review_lease::LeaseList;
 use loupe_proto::review_terminal::FinalizeSurveyRequest;
@@ -29,6 +30,10 @@ pub(super) fn tool(name: &ingress::ToolName) -> Option<SurveyTool> {
 		ToolName::Disposition => SurveyTool::Disposition,
 		ToolName::Candidates => SurveyTool::Candidates,
 		ToolName::Finalize => SurveyTool::Finalize,
+		ToolName::Classify => SurveyTool::Classify,
+		ToolName::ListCarried => SurveyTool::ListCarried,
+		ToolName::Reopen => SurveyTool::Reopen,
+		ToolName::ChangedPaths => SurveyTool::ChangedPaths,
 		_ => return None,
 	})
 }
@@ -225,8 +230,103 @@ pub(super) async fn dispatch(
 				"survey finalized: receipt_id={receipt_id}; the session is complete, end it now"
 			))
 		},
+		ingress::Arguments::Classify(request) => {
+			let mut request = *request;
+			let unit = i64::from(request.classification.review_unit_id);
+			let epoch = survey.epoch(unit).ok_or_else(|| refuse(UNKNOWN_UNIT))?;
+			request.classification.assignment_epoch = epoch;
+			sqlite_epoch(epoch)?;
+			let requested = request.classification.decision.kind();
+			let response =
+				settle(client, survey, tool, client.classify_review_unit(&job, &request).await)
+					.await?;
+			survey.record_unclassified(response.unclassified_remaining);
+			let widened =
+				if response.accepted == requested { "" } else { " (widened by the server)" };
+			Ok(format!(
+				"review unit classified: review_unit_id={} decision={}{widened}; dependants moved to re-review: {}; touched units still unclassified: {}",
+				i64::from(response.review_unit_id),
+				decision(response.accepted),
+				response.dependants_re_reviewed,
+				response.unclassified_remaining,
+			))
+		},
+		ingress::Arguments::Reopen(request) => {
+			let response = settle(
+				client,
+				survey,
+				tool,
+				client.reopen_carried_review_unit(&job, &request).await,
+			)
+			.await?;
+			let invalidated = response
+				.invalidated_result_id
+				.map_or_else(|| "none".to_owned(), |id| i64::from(id).to_string());
+			Ok(format!(
+				"carried review unit reopened for re-review: review_unit_id={}; carried result set aside: {invalidated}; dependants moved to re-review: {}",
+				i64::from(response.review_unit_id),
+				response.dependants_re_reviewed,
+			))
+		},
+		ingress::Arguments::ChangedPaths(query) => {
+			let response =
+				settle(client, survey, tool, client.changed_paths(&job, &query).await).await?;
+			let framed = frame(session, |builder| {
+				if response.entries.as_slice().is_empty() {
+					builder.instruction("No changed paths on this page.\n")?;
+				}
+				builder.changed_paths(response.entries.as_slice())
+			})?;
+			Ok(format!("{framed}{}", page(response.next_cursor, response.remaining, "paths")))
+		},
+		ingress::Arguments::CarriedUnits(query) => {
+			let response =
+				settle(client, survey, tool, client.carried_review_units(&job, &query).await)
+					.await?;
+			let framed = frame(session, |builder| {
+				if response.units.as_slice().is_empty() {
+					builder.instruction("No carried review unit matches.\n")?;
+				}
+				builder.data("query", &query.query)?;
+				builder.carried_units(response.units.as_slice())
+			})?;
+			Ok(format!("{framed}{}", page(response.next_cursor, response.remaining, "units")))
+		},
 		_ => Err(anyhow::anyhow!("tool is not available in this session")),
 	}
+}
+
+fn decision(kind: ImpactDecisionKind) -> &'static str {
+	match kind {
+		ImpactDecisionKind::Carry => "carry",
+		ImpactDecisionKind::ReReview => "re_review",
+		ImpactDecisionKind::Retire => "retire",
+	}
+}
+
+/// A listing's paging, in host words after its framed data.
+fn page(next_cursor: Option<u64>, remaining: u64, what: &str) -> String {
+	match next_cursor {
+		Some(cursor) => format!("page: next_cursor: {cursor}; {what} after this page: {remaining}"),
+		None => "page: this is the last page".to_owned(),
+	}
+}
+
+/// Server listing text framed as data under the job's tool boundary.
+fn frame<'a>(
+	session: &Session,
+	build: impl FnOnce(
+		&mut crate::llm::prompt::PromptBuilder<'a>,
+	) -> Result<(), crate::llm::prompt::PromptError>,
+) -> Result<String> {
+	let rendered = (|| {
+		let mut builder = crate::llm::prompt::PromptBuilder::new("").mode(session.data_mode);
+		build(&mut builder)?;
+		builder.render_fixed(session.tool_boundary)
+	})();
+	rendered
+		.map(crate::llm::prompt::Prompt::into_tool_text)
+		.map_err(|_| anyhow::anyhow!("tool response cannot be safely framed"))
 }
 
 fn sqlite_epoch(value: u64) -> Result<i64> {

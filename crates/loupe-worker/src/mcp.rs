@@ -89,6 +89,10 @@ pub enum McpMode {
 	/// state and the catalog's shape travel separately as a shared
 	/// `SurveySession` in [`PhaseTools::Survey`].
 	Survey,
+	/// Impact survey catalog (Loupe MCP protocol 2): the survey tools an
+	/// impact survey keeps and its own. Its host state is the shared
+	/// `SurveySession` in [`PhaseTools::Survey`].
+	Impact,
 	/// Drilldown phase catalog (Loupe MCP protocol 2). Its host state
 	/// travels as a shared `DrilldownSession` in [`PhaseTools::Drilldown`].
 	Drilldown,
@@ -106,7 +110,7 @@ impl McpMode {
 			Self::LegacyDiscovery { .. } | Self::LegacyVerify { .. } => {
 				LEGACY_LOUPE_MCP_PROTOCOL_VERSION
 			},
-			Self::Survey => SURVEY_LOUPE_MCP_PROTOCOL_VERSION,
+			Self::Survey | Self::Impact => SURVEY_LOUPE_MCP_PROTOCOL_VERSION,
 			Self::Drilldown => DRILLDOWN_LOUPE_MCP_PROTOCOL_VERSION,
 			Self::Verify => VERIFY_LOUPE_MCP_PROTOCOL_VERSION,
 		}
@@ -116,6 +120,7 @@ impl McpMode {
 		match self {
 			Self::LegacyDiscovery { .. } | Self::LegacyVerify { .. } => ingress::Catalog::Legacy,
 			Self::Survey => ingress::Catalog::Survey,
+			Self::Impact => ingress::Catalog::Impact,
 			Self::Drilldown => ingress::Catalog::Drilldown,
 			Self::Verify => ingress::Catalog::Verify,
 		}
@@ -125,13 +130,17 @@ impl McpMode {
 		match self {
 			Self::LegacyDiscovery { job_id } => job_id,
 			Self::LegacyVerify { job_id, .. } => Some(job_id),
-			Self::Survey | Self::Drilldown | Self::Verify => None,
+			Self::Survey | Self::Impact | Self::Drilldown | Self::Verify => None,
 		}
 	}
 
 	pub const fn finding_id(self) -> Option<i64> {
 		match self {
-			Self::LegacyDiscovery { .. } | Self::Survey | Self::Drilldown | Self::Verify => None,
+			Self::LegacyDiscovery { .. }
+			| Self::Survey
+			| Self::Impact
+			| Self::Drilldown
+			| Self::Verify => None,
 			Self::LegacyVerify { finding_id, .. } => Some(finding_id),
 		}
 	}
@@ -1601,6 +1610,10 @@ async fn flush_verify_session(session: &Arc<Session>) -> Result<()> {
 mod drilldown_ingress_tests;
 #[cfg(test)]
 mod drilldown_tests;
+#[cfg(test)]
+mod impact_ingress_tests;
+#[cfg(test)]
+mod impact_tests;
 #[cfg(test)]
 mod security_tests;
 #[cfg(test)]

@@ -3,6 +3,7 @@
 use serde_json::{json, Value};
 
 use super::{add_tool_protocol_version, SURVEY_LOUPE_MCP_PROTOCOL_VERSION};
+use crate::review::gate::RecipeClass;
 use crate::review::session::SurveySession;
 
 pub(super) const KEY_PATTERN: &str = "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$";
@@ -153,6 +154,84 @@ pub(super) fn tools(survey: &SurveySession) -> Value {
 				"continuation":text(4000),
 				"security_model_notes":text(8000)}},
 	}));
+	if survey.recipe() == RecipeClass::Impact {
+		tools = impact_tools(tools);
+	}
 	add_tool_protocol_version(&mut tools, SURVEY_LOUPE_MCP_PROTOCOL_VERSION);
 	Value::Array(tools)
+}
+
+/// The survey tools an impact survey keeps, after its own.
+const KEPT_BY_IMPACT: [&str; 4] = [
+	"propose_review_unit",
+	"submit_inventory_disposition",
+	"query_same_project_lead_candidates",
+	"finalize_survey",
+];
+
+/// The impact survey's catalog: no profile, leads or results; each assigned
+/// unit is classified, and carried units can only be pulled back.
+fn impact_tools(survey: Vec<Value>) -> Vec<Value> {
+	let mut tools = vec![
+		json!({
+			"name": "get_job_limits",
+			"description": "Read this survey's deadlines and remaining review-unit capacity.",
+			"inputSchema": {"type":"object","properties":{}},
+		}),
+		json!({
+			"name": "classify_review_unit",
+			"description":
+				"Checkpoint the decision for one assigned unit. carry requires rationale and \
+				 current_refs (at least one, each existing in this checkout); re_review takes \
+				 current_refs and an optional reason; retire requires rationale. The server may \
+				 widen a decision to re_review, never narrow it. The host pairs review_unit_id \
+				 with its assignment epoch.",
+			"inputSchema": {"type":"object",
+				"required":["client_classification_key","review_unit_id","decision"],
+				"$defs": defs(),
+				"properties":{
+					"client_classification_key":{"type":"string","pattern":KEY_PATTERN},
+					"review_unit_id":{"type":"integer","minimum":1},
+					"decision":{"enum":["carry","re_review","retire"]},
+					"rationale":text(1000),
+					"current_refs":source_refs(0, 32),
+					"reason":text(1000)}},
+		}),
+		json!({
+			"name": "list_carried_review_units",
+			"description":
+				"Search the units the server carried into this generation by source path text, \
+				 one page at a time; pass next_cursor to continue.",
+			"inputSchema": {"type":"object","required":["query"],
+				"properties":{"query":text(500),
+					"cursor":{"type":"integer","minimum":0},
+					"limit":{"type":"integer","minimum":1,"maximum":20}}},
+		}),
+		json!({
+			"name": "reopen_carried_review_unit",
+			"description":
+				"Pull one carried unit back for re-review, with the reason the change affects it. \
+				 This only widens the review: its carried result is set aside and its declared \
+				 dependants are re-reviewed too.",
+			"inputSchema": {"type":"object",
+				"required":["client_reopen_key","review_unit_id","reason"],
+				"properties":{
+					"client_reopen_key":{"type":"string","pattern":KEY_PATTERN},
+					"review_unit_id":{"type":"integer","minimum":1},
+					"reason":text(1000)}},
+		}),
+		json!({
+			"name": "list_changed_paths",
+			"description":
+				"Page through every path that changed since the predecessor, including those the \
+				 job context leaves out; pass next_cursor to continue.",
+			"inputSchema": {"type":"object","properties":{
+				"cursor":{"type":"integer","minimum":0},
+				"limit":{"type":"integer","minimum":1,"maximum":100}}},
+		}),
+	];
+	tools.extend(
+		survey.into_iter().filter(|tool| KEPT_BY_IMPACT.iter().any(|name| tool["name"] == *name)),
+	);
+	tools
 }

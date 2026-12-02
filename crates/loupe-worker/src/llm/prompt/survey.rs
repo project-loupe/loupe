@@ -5,8 +5,9 @@ use std::num::NonZeroU32;
 
 use loupe_core::review_metadata::ReviewCommit;
 use loupe_proto::review_api::{Capacity, PhaseLimitsResponse};
+use loupe_proto::review_impact::CarriedUnitSummary;
 use loupe_proto::review_lease::{
-	OrdinarySurveyRecipe, ReviewAssignments, ReviewGeneration, ReviewLimits,
+	ChangedPath, OrdinarySurveyRecipe, ReviewAssignments, ReviewGeneration, ReviewLimits,
 };
 use loupe_provenance::{Agent, Repo, Server, Source};
 use serde::Serialize;
@@ -32,6 +33,18 @@ impl<'a> PromptBuilder<'a> {
 		&mut self, context: &SurveyJobContext<'_>,
 	) -> Result<(), PromptError> {
 		self.projection_from("job_context", Server::NAME, &Context::from(context))
+	}
+
+	pub(crate) fn changed_paths<S: Source>(
+		&mut self, entries: &[ChangedPath<S>],
+	) -> Result<(), PromptError> {
+		self.projection_from("changed_paths", S::NAME, &entries)
+	}
+
+	pub(crate) fn carried_units<S: Source>(
+		&mut self, units: &[CarriedUnitSummary<S>],
+	) -> Result<(), PromptError> {
+		self.projection_from("carried_units", S::NAME, &units)
 	}
 
 	pub(crate) fn survey_assignments(
