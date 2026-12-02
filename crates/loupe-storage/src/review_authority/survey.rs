@@ -29,6 +29,11 @@ fn evidence(
 fn owned_result(
 	tx: &Connection, generation: i64, producer: i64, payload: &UnitResultPayloadV1<Agent>,
 ) -> Result<bool> {
+	owned_unit(tx, generation, producer, payload.review_unit_id, payload.assignment_epoch)
+}
+fn owned_unit(
+	tx: &Connection, generation: i64, producer: i64, unit: i64, epoch: i64,
+) -> Result<bool> {
 	Ok(tx.query_row(
 		"SELECT EXISTS(SELECT 1 FROM review_units u JOIN jobs j ON j.id=?3
 		JOIN review_generations g ON g.generation_id=u.generation_id
@@ -39,7 +44,7 @@ fn owned_result(
 		WHERE other.review_unit_id=u.review_unit_id AND other.job_id<>j.id AND live.state IN('queued','leased'))
 		AND ((u.created_by_job_id=j.id AND ?4=0) OR EXISTS(SELECT 1 FROM job_assigned_review_units a
 		WHERE a.job_id=j.id AND a.review_unit_id=u.review_unit_id AND a.assignment_epoch=?4)))",
-		params![payload.review_unit_id, generation, producer, payload.assignment_epoch,loupe_core::WORKFLOW_CONTRACT_VERSION],
+		params![unit, generation, producer, epoch,loupe_core::WORKFLOW_CONTRACT_VERSION],
 		|r| r.get(0),
 	)?)
 }
@@ -52,7 +57,7 @@ fn validate_producer(
 		return Err(incompatible());
 	}
 	let mut statement = tx.prepare(
-		"SELECT r.review_unit_result_id,r.commit_sha,r.profile_version
+		"SELECT r.review_unit_result_id,r.commit_sha,r.profile_version,r.review_unit_id,r.origin_review_unit_id,r.carried_refs
         FROM review_unit_results r JOIN review_units u ON u.review_unit_id=r.review_unit_id
         JOIN review_generations g ON g.generation_id=u.generation_id
         WHERE r.produced_by_job_id=?1 AND r.invalidated=0 AND u.generation_id=?2 AND g.repo_id=?3
@@ -69,8 +74,29 @@ fn validate_producer(
 		};
 		if crate::ingress::profile::commit(row, 1)?.expose() != generation.commit_sha.expose()
 			|| row.get::<_, i64>(2)? != generation.profile_version
-			|| !owned_result(tx, generation.generation_id, scope.job.id, &payload)?
 		{
+			return Err(incompatible());
+		}
+		// The evidence read already matched a carried payload to its origin
+		// columns. The producer carried it into a unit it created.
+		if row.get::<_, Option<i64>>(4)?.is_some() {
+			let unit: i64 = row.get(3)?;
+			let refs = crate::ingress::optional_inspected_refs(row, 5)?.ok_or_else(incompatible)?;
+			if payload.disposition == UnitResultDisposition::NeedsFollowUp
+				|| !owned_unit(tx, generation.generation_id, scope.job.id, unit, 0)?
+				|| unit_holds::get_hold_raw(tx, generation.repo_id, unit)?.is_some()
+			{
+				return Err(incompatible());
+			}
+			inventory::verify_refs_raw(
+				tx,
+				generation.repo_id,
+				generation.generation_id,
+				refs.as_slice(),
+			)?;
+			continue;
+		}
+		if !owned_result(tx, generation.generation_id, scope.job.id, &payload)? {
 			return Err(incompatible());
 		}
 		if !scope.bootstrap {

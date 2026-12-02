@@ -219,10 +219,23 @@ fn evidence_row(r: &rusqlite::Row<'_>) -> Result<EvidenceResult> {
 	let payload = crate::ingress::checkpoint::unit_result(r, 9, 16)?;
 	let unit_id = r.get(1)?;
 	let carry = carry(r)?;
+	// A carried payload stays verbatim: it names the unit and epoch it was
+	// produced for, which the origin columns record.
+	if let Some(origin) = carry.origin_unit_id
+		&& (carry.depth == 0
+			|| carry.carried_refs.is_none()
+			|| carry.base_commit_sha.is_none()
+			|| carry.original_created_at.is_none()
+			|| !matches!(&payload, StoredEvidence::Recorded(value)
+				if value.review_unit_id == origin
+					&& Some(value.assignment_epoch) == carry.origin_assignment_epoch))
+	{
+		return Err(Error::Conflict(Conflict::CheckpointEvidence));
+	}
 	if let StoredEvidence::Recorded(value) = &payload
 		&& !projection_matches(
 			value,
-			unit_id,
+			carry.origin_unit_id.unwrap_or(unit_id),
 			&r.get::<_, String>(5)?,
 			&r.get::<_, String>(6)?,
 			[7, 8, 12, 13]

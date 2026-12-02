@@ -209,3 +209,39 @@ fn composed_audit_keeps_payload_depth_bounds_and_rolls_back() {
 	assert!(finish(&db).is_err());
 	assert_unfinished(&db);
 }
+
+/// Unit 51 of generation 11 was created by job 101, which also carried a
+/// result for it whose verbatim payload names unit 31 of an earlier
+/// generation, at a path the current manifest no longer lists.
+fn carried(db: &Db, current: &str) {
+	let payload = input::agent(
+		&serde_json::json!({
+			"format":"loupe.unit_result","version":1,"review_unit_id":31,"assignment_epoch":2,
+			"disposition":"no_lead_found","inspected_refs":[{"path":"gone.rs"}],"created_lead_ids":[],
+			"counterevidence":"A guard exists","proof_gaps":"Caller trace"
+		})
+		.to_string(),
+		|raw, mark| UnitResultPayloadV1::from_json(mark, raw),
+	)
+	.unwrap();
+	let bytes = payload.canonical_bytes().unwrap();
+	let refs = crate::review::checkpoint_refs(&payload.inspected_refs).unwrap();
+	db.with_conn(|conn| {
+		conn.execute("INSERT INTO review_units(review_unit_id,generation_id,client_review_unit_key,title,objective,source_refs,created_by_job_id,created_at,source) VALUES(51,11,'carried','Unit','Review source','[]',101,0,'agent')",[])?;
+		conn.execute("INSERT INTO review_unit_results(review_unit_id,produced_by_job_id,commit_sha,profile_version,disposition,inspected_refs,result_payload,result_digest,created_at,source,carry_depth,carry_base_commit_sha,original_created_at,origin_review_unit_id,origin_assignment_epoch,carried_refs) VALUES(51,101,?1,1,'no_lead_found',?2,?3,?4,0,'agent',1,?1,0,31,2,?5)",
+			rusqlite::params![crate::review_intents::tests::SHA,refs,std::str::from_utf8(&bytes).unwrap(),crate::canonical::digest(&bytes).as_slice(),current])?;
+		Ok(())
+	})
+	.unwrap();
+}
+
+#[test]
+fn finalize_accepts_a_carried_result_against_its_origin_and_current_refs() {
+	let db = fixture();
+	carried(&db, "[{\"path\":\"src.rs\"}]");
+	finish(&db).unwrap();
+	let db = fixture();
+	carried(&db, "[{\"path\":\"gone.rs\"}]");
+	assert!(finish(&db).is_err(), "current refs must exist in the generation");
+	assert_unfinished(&db);
+}

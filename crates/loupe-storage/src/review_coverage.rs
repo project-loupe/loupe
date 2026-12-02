@@ -60,8 +60,12 @@ macro_rules! result_is_current {
 		AND r.corroborates_review_unit_result_id IS NULL AND r.corroborates_inventory_exclusion_id IS NULL
 		AND ", $disposition, " AND CASE WHEN ", $crate::review_coverage::managed_generation!(),
 		" THEN ", $crate::review_coverage::generation_ready!(), " AND u.stale=0 AND u.status IN('open','deferred')
-		 AND loupe_unit_result_epoch(r.result_payload,r.result_digest,r.review_unit_id,r.disposition,
-		  r.inspected_refs,r.counterevidence,r.proof_gaps,r.corroborates_review_unit_result_id,r.corroborates_inventory_exclusion_id,r.source)=u.assignment_epoch
+		 AND loupe_unit_result_epoch(r.result_payload,r.result_digest,
+		  CASE WHEN r.origin_review_unit_id IS NULL THEN r.review_unit_id ELSE r.origin_review_unit_id END,r.disposition,
+		  r.inspected_refs,r.counterevidence,r.proof_gaps,r.corroborates_review_unit_result_id,r.corroborates_inventory_exclusion_id,r.source)
+		  =CASE WHEN r.origin_review_unit_id IS NULL THEN u.assignment_epoch ELSE r.origin_assignment_epoch END
+		 AND (r.origin_review_unit_id IS NULL OR (r.carry_depth>0 AND r.carried_refs IS NOT NULL
+		  AND u.assignment_epoch=0 AND u.created_by_job_id=r.produced_by_job_id))
 		 AND EXISTS(SELECT 1 FROM jobs producer WHERE producer.id=r.produced_by_job_id
 		  AND producer.kind='survey' AND producer.repo_id=g.repo_id AND producer.generation_id=g.generation_id
 		  AND producer.workflow_contract_version=2 AND producer.head_sha=g.generation_commit_sha
@@ -70,9 +74,9 @@ macro_rules! result_is_current {
 		    AND a.review_unit_id=u.review_unit_id AND a.assignment_epoch=u.assignment_epoch))
 		  AND NOT EXISTS(SELECT 1 FROM job_assigned_review_units other JOIN jobs live ON live.id=other.job_id
 		   WHERE other.review_unit_id=u.review_unit_id AND other.job_id<>producer.id AND live.state IN('queued','leased')))
-		 AND NOT EXISTS(SELECT 1 FROM json_each(CASE WHEN typeof(r.inspected_refs)='text'
-		  AND length(CAST(r.inspected_refs AS BLOB))<=65536 AND json_valid(r.inspected_refs)
-		  THEN r.inspected_refs ELSE '[]' END) ref
+		 AND NOT EXISTS(SELECT 1 FROM (SELECT CASE WHEN r.origin_review_unit_id IS NULL THEN r.inspected_refs ELSE r.carried_refs END AS refs) current, json_each(CASE WHEN typeof(current.refs)='text'
+		  AND length(CAST(current.refs AS BLOB))<=65536 AND json_valid(current.refs)
+		  THEN current.refs ELSE '[]' END) ref
 		  WHERE NOT EXISTS(SELECT 1 FROM generation_inventory i WHERE i.generation_id=g.generation_id
 		   AND i.manifest_position IS NOT NULL AND i.source_path=json_extract(CASE WHEN ref.type='object' THEN ref.value ELSE '{}' END,'$.path')))
 		ELSE 1 END"
