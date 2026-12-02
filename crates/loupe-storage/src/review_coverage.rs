@@ -52,9 +52,10 @@ pub(crate) use generation_ready;
 pub(crate) const GENERATION_READY: &str =
 	concat!("CASE WHEN ", managed_generation!(), " THEN ", generation_ready!(), " ELSE 1 END");
 
-macro_rules! ordinary_result {
+/// Whether result `r` is current evidence for unit `u` of generation `g`.
+macro_rules! result_is_current {
 	($disposition:literal) => { concat!(
-		"EXISTS(SELECT 1 FROM review_unit_results r WHERE r.review_unit_id=u.review_unit_id
+		"r.review_unit_id=u.review_unit_id
 		AND r.invalidated=0 AND r.commit_sha=g.generation_commit_sha AND r.profile_version=g.profile_version
 		AND r.corroborates_review_unit_result_id IS NULL AND r.corroborates_inventory_exclusion_id IS NULL
 		AND ", $disposition, " AND CASE WHEN ", $crate::review_coverage::managed_generation!(),
@@ -74,8 +75,19 @@ macro_rules! ordinary_result {
 		  THEN r.inspected_refs ELSE '[]' END) ref
 		  WHERE NOT EXISTS(SELECT 1 FROM generation_inventory i WHERE i.generation_id=g.generation_id
 		   AND i.manifest_position IS NOT NULL AND i.source_path=json_extract(CASE WHEN ref.type='object' THEN ref.value ELSE '{}' END,'$.path')))
-		ELSE 1 END)"
+		ELSE 1 END"
 	) };
+}
+pub(crate) use result_is_current;
+
+macro_rules! ordinary_result {
+	($disposition:literal) => {
+		concat!(
+			"EXISTS(SELECT 1 FROM review_unit_results r WHERE ",
+			$crate::review_coverage::result_is_current!($disposition),
+			")"
+		)
+	};
 }
 pub(crate) use ordinary_result;
 
