@@ -4,7 +4,7 @@ use loupe_core::JobKind;
 use loupe_provenance::Source;
 use rusqlite::{named_params, params, Connection, OptionalExtension, Transaction};
 
-use super::{invalid, CampaignPolicy, ClaimPolicy};
+use super::{invalid, CampaignPolicy, ClaimPolicy, SurveyRecipe};
 use crate::jobs::{self, JobRow, JOB_COLUMNS, LEGACY_RUNTIME_KINDS};
 use crate::{campaigns, checkpoints, review_units, Entity, Error, Result};
 
@@ -225,10 +225,11 @@ pub(crate) fn initialize_ordinary_batch(
 		|row| row.get(0),
 	)?;
 	let mut resumed = batch_exists;
-	if !batch_exists && !is_bootstrap(&job) {
+	let recipe = job_recipe(&job);
+	if !batch_exists && !recipe.is_some_and(SurveyRecipe::hosts_preparation) {
 		// Even an empty batch is recorded. A retry cannot select newly added work.
 		// An impact survey classifies touched units, up to 32 per job.
-		let (needs_work, limit) = if is_recipe(&job, "impact") {
+		let (needs_work, limit) = if recipe == Some(SurveyRecipe::Impact) {
 			(review_units::UNIT_NEEDS_IMPACT, 32)
 		} else {
 			(review_units::UNIT_NEEDS_WORK.as_str(), survey_units_per_job)
@@ -245,13 +246,8 @@ pub(crate) fn initialize_ordinary_batch(
 	Ok(BatchInitialization { units, resumed })
 }
 
-fn is_bootstrap(job: &JobRow) -> bool {
-	is_recipe(job, "bootstrap") || is_recipe(job, "prepare_successor")
-}
-
-fn is_recipe(job: &JobRow, recipe: &str) -> bool {
-	job.recipe
-		.as_ref()
-		.and_then(|raw| serde_json::from_str::<serde_json::Value>(raw.expose()).ok())
-		.is_some_and(|value| value["recipe"] == recipe)
+fn job_recipe(job: &JobRow) -> Option<SurveyRecipe> {
+	let raw = job.recipe.as_ref()?;
+	let value = serde_json::from_str::<serde_json::Value>(raw.expose()).ok()?;
+	SurveyRecipe::parse(value["recipe"].as_str()?)
 }

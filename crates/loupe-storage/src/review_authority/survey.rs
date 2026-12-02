@@ -217,7 +217,10 @@ fn finalize(scope: &PhaseScope<'_, '_>, payload: &TerminalPayload) -> Result<Sur
 	// An impact survey leaves no touched unit unclassified: what it did not
 	// classify is reviewed again.
 	let impact: bool = tx.query_row(
-		"SELECT json_valid(recipe) AND json_extract(recipe,'$.recipe')='impact' FROM jobs WHERE id=?1",
+		&format!(
+			"SELECT json_valid(recipe) AND json_extract(recipe,'$.recipe')='{}' FROM jobs WHERE id=?1",
+			crate::scheduler::SurveyRecipe::Impact.as_str()
+		),
 		[scope.job.id],
 		|r| r.get(0),
 	)?;

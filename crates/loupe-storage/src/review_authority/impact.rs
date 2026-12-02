@@ -107,7 +107,10 @@ impl PhaseScope<'_, '_> {
 			return Ok(false);
 		}
 		Ok(self.transaction.conn.query_row(
-			"SELECT json_valid(recipe) AND json_extract(recipe,'$.recipe')='impact' FROM jobs WHERE id=?1 AND repo_id=?2",
+			&format!(
+				"SELECT json_valid(recipe) AND json_extract(recipe,'$.recipe')='{}' FROM jobs WHERE id=?1 AND repo_id=?2",
+				crate::scheduler::SurveyRecipe::Impact.as_str()
+			),
 			params![self.job.id, self.job.repo_id],
 			|r| r.get(0),
 		)?)

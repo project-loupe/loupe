@@ -233,7 +233,7 @@ WITH active AS (
  FROM review_generations g JOIN review_campaigns c ON c.generation_id=g.generation_id AND c.repo_id=g.repo_id
  WHERE g.state='active' AND {needs_impact}
  AND NOT EXISTS(SELECT 1 FROM jobs j WHERE j.campaign_id=c.campaign_id AND j.kind='survey' AND j.state IN('queued','leased')
-  AND json_valid(j.recipe) AND json_extract(j.recipe,'$.recipe')='impact')
+  AND json_valid(j.recipe) AND json_extract(j.recipe,'$.recipe')='{impact}')
 ), context AS (
  SELECT q.*,c.state AS campaign_state,c.deadline_at,c.recipe AS campaign_recipe,
  c.target_commit_sha,c.generation_id AS campaign_generation,c.version,c.max_attempts,
@@ -299,6 +299,7 @@ ORDER BY promoted DESC,CASE WHEN promoted THEN created_at ELSE 0 END,rank_band,a
 "#,
 		needs_work = *review_units::UNIT_NEEDS_WORK,
 		needs_impact = *review_units::GENERATION_NEEDS_IMPACT,
+		impact = crate::scheduler::SurveyRecipe::Impact.as_str(),
 		recipe_admitted = RECIPE_ADMITTED,
 	);
 	let mut statement = tx.prepare(&sql)?;

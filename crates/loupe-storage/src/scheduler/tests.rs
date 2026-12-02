@@ -41,6 +41,8 @@ fn survey_recipe_sql_bytes_and_typed_digest_match_the_historical_schema() {
 		(SurveyRecipe::Incremental, "incremental"),
 		(SurveyRecipe::Reconciliation, "reconciliation"),
 		(SurveyRecipe::Coverage, "coverage"),
+		(SurveyRecipe::PrepareSuccessor, "prepare_successor"),
+		(SurveyRecipe::Impact, "impact"),
 	] {
 		let db = fixture();
 		db.with_conn(|conn| {
@@ -518,10 +520,26 @@ fn closed_survey_recipe_preserves_payload_canonical_bytes() {
 		(SurveyRecipe::Incremental, "incremental"),
 		(SurveyRecipe::Reconciliation, "reconciliation"),
 		(SurveyRecipe::Coverage, "coverage"),
+		(SurveyRecipe::PrepareSuccessor, "prepare_successor"),
+		(SurveyRecipe::Impact, "impact"),
 	] {
 		let old = crate::test_support::json::<Payload>(&serde_json::json!({"version":1,"phase":"survey","recipe":name,"assignment_key":"ordinary"}).to_string()).unwrap();
 		let current = PhaseRecipeInput::<Db>::Survey(recipe).canonical();
 		assert_eq!(current, old.expose());
 		assert_eq!(loupe_core::canonical::digest(current.as_bytes()), *old.digest());
+	}
+}
+
+#[test]
+fn survey_recipe_parses_its_own_spelling_only() {
+	for recipe in SurveyRecipe::ALL {
+		assert_eq!(SurveyRecipe::parse(recipe.as_str()), Some(recipe));
+		assert_eq!(
+			recipe.hosts_preparation(),
+			matches!(recipe, SurveyRecipe::Bootstrap | SurveyRecipe::PrepareSuccessor)
+		);
+	}
+	for word in ["", "Impact", "corroboration", "ordinary"] {
+		assert_eq!(SurveyRecipe::parse(word), None, "{word}");
 	}
 }

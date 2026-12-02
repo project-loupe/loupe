@@ -378,9 +378,9 @@ pub(crate) fn materialize<S: Source>(
 				lead,
 				finding,
 				survey_recipe: if candidate.source == CandidateKind::ImpactSurvey {
-					"impact"
+					scheduler::SurveyRecipe::Impact
 				} else {
-					"coverage"
+					scheduler::SurveyRecipe::Coverage
 				},
 			},
 			req.now,

@@ -68,8 +68,11 @@ pub(crate) fn settle_impact_raw(tx: &Connection, exit: ImpactExit) -> Result<usi
 				[job],
 			)?,
 			tx.execute(
-				"UPDATE generation_path_changes SET handled=1 WHERE handled=0 AND generation_id=(
-				 SELECT generation_id FROM jobs WHERE id=?1 AND json_valid(recipe) AND json_extract(recipe,'$.recipe')='impact')",
+				&format!(
+					"UPDATE generation_path_changes SET handled=1 WHERE handled=0 AND generation_id=(
+					 SELECT generation_id FROM jobs WHERE id=?1 AND json_valid(recipe) AND json_extract(recipe,'$.recipe')='{}')",
+					crate::scheduler::SurveyRecipe::Impact.as_str()
+				),
 				[job],
 			)?,
 		),

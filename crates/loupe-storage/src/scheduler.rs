@@ -87,21 +87,44 @@ pub(crate) fn ensure_state(conn: &Connection) -> Result<()> {
 
 /// Host survey recipes have a closed shape and vocabulary.
 // debug-ok: survey recipes are closed host scheduling categories.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SurveyRecipe {
 	Bootstrap,
 	Incremental,
 	Reconciliation,
 	Coverage,
+	PrepareSuccessor,
+	Impact,
 }
 impl SurveyRecipe {
-	fn as_str(self) -> &'static str {
+	const ALL: [Self; 6] = [
+		Self::Bootstrap,
+		Self::Incremental,
+		Self::Reconciliation,
+		Self::Coverage,
+		Self::PrepareSuccessor,
+		Self::Impact,
+	];
+
+	pub(crate) fn as_str(self) -> &'static str {
 		match self {
 			Self::Bootstrap => "bootstrap",
 			Self::Incremental => "incremental",
 			Self::Reconciliation => "reconciliation",
 			Self::Coverage => "coverage",
+			Self::PrepareSuccessor => "prepare_successor",
+			Self::Impact => "impact",
 		}
+	}
+
+	pub(crate) fn parse(word: &str) -> Option<Self> {
+		Self::ALL.into_iter().find(|recipe| recipe.as_str() == word)
+	}
+
+	/// Whether the job prepares its generation on the host, so that it
+	/// selects no ordinary batch.
+	pub(crate) fn hosts_preparation(self) -> bool {
+		matches!(self, Self::Bootstrap | Self::PrepareSuccessor)
 	}
 }
 pub enum PhaseRecipeInput<'a, S: Source> {
