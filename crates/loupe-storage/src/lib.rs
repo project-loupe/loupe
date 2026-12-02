@@ -49,6 +49,7 @@ pub mod leads;
 pub mod maintenance;
 pub mod migrations;
 mod ownership;
+pub mod path_changes;
 pub mod phase_lifecycle;
 pub mod proofs;
 pub mod recovery;
@@ -98,6 +99,8 @@ mod source_migration_tests;
 #[path = "sql_tests/sql_ingress.rs"]
 mod sql_ingress_tests;
 
+#[cfg(test)]
+mod carry_fixture;
 #[cfg(test)]
 mod evidence_tests;
 #[cfg(test)]
