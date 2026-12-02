@@ -277,3 +277,76 @@ pub fn render_verify(raw: &[u8], mode: DataMode, candidates: [[u8; 16]; 3]) -> O
 		admitted,
 	})
 }
+
+/// An impact prompt: as [`PhaseRender`], with the static spans before the
+/// `job_context`, `predecessor`, `assignments`, `changed_paths` and
+/// `profile` parts.
+pub struct ImpactRender {
+	pub prompt: Result<Prompt, PromptError>,
+	pub spans: [String; 5],
+	pub commit: String,
+	pub admitted: String,
+}
+
+/// An impact survey prompt whose assignment objective and profile note are
+/// `raw`.
+pub fn render_impact(
+	raw: &[u8], mode: DataMode, candidates: [[u8; 16]; 3],
+) -> Option<ImpactRender> {
+	use loupe_proto::review_lease::{ReviewSurveyContext, ReviewSurveyLease};
+
+	use crate::review::prompts::{self, ImpactPromptInput};
+
+	let text = std::str::from_utf8(raw).ok()?;
+	let (_, commit) = fixture_commit();
+	let sha = commit.expose();
+	let payload = serde_json::json!({
+		"context":{"recipe":"impact","generation":{"generation_id":3,"commit_sha":sha},
+			"predecessor":{"generation_id":2,"commit_sha":"c".repeat(40)},
+			"profile":{"profile_version":1,"profile_digest":"b".repeat(64),"profile":{"note":text}},
+			"assignments":[{"review_unit_id":5,"assignment_epoch":2,"title":"Unit",
+				"objective":text,"source_refs":[{"path":"src/lib.rs"}],
+				"removed_refs":[{"path":"src/old.rs"}],"moved_refs":[],"dependants":[],
+				"prior_conclusion":null}],
+			"changed_paths":{"entries":[{"kind":"deleted","old_path":"src/old.rs","new_path":null}],
+				"truncated":true}}
+	});
+	let loupe_proto::LeasePayload::ReviewSurvey(lease) = phase_lease("review_survey", payload)?
+	else {
+		return None;
+	};
+	let ReviewSurveyLease { provenance, context } = *lease;
+	let ReviewSurveyContext::Impact {
+		generation,
+		predecessor,
+		profile,
+		assignments,
+		changed_paths,
+	} = context
+	else {
+		return None;
+	};
+	let phase_limits = phase_limits([(32, 1), (0, 0), (0, 0), (8, 8)]);
+	let admitted = assignments.as_slice().first()?.objective.expose().to_owned();
+	let input = ImpactPromptInput {
+		attempt: provenance.attempt,
+		repo_id: 17,
+		generation: &generation,
+		predecessor: &predecessor,
+		checkout_commit: commit,
+		limits: &provenance.limits,
+		phase_limits: &phase_limits,
+		profile: &profile,
+		assignments: &assignments,
+		changed_paths: &changed_paths,
+	};
+	let prompt = input
+		.builder(at_launch())
+		.and_then(|builder| render_drawing(builder.mode(mode), candidates));
+	Some(ImpactRender {
+		prompt,
+		spans: prompts::impact_fuzz_spans(),
+		commit: sha.to_owned(),
+		admitted,
+	})
+}

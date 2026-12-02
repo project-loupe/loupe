@@ -2,8 +2,9 @@
 //! The entire input is the description, so the canonical raw corpus is also
 //! useful to unit tests. Both modes and closed/text projections run each time,
 //! and the same bytes enter a survey prompt as assignment and profile text,
-//! a drilldown prompt as lead hypothesis and profile text and a verify prompt
-//! as finding and profile text.
+//! a drilldown prompt as lead hypothesis and profile text, a verify prompt
+//! as finding and profile text and an impact prompt as assignment and
+//! profile text.
 
 use loupe_worker::llm::prompt::{
 	fuzz_support, DataMode, PromptError, MAX_RENDERED_PROMPT_BYTES, PREAMBLE,
@@ -22,6 +23,7 @@ pub fn do_test(data: &[u8]) {
 			check_phase(data, candidates, mode, Phase::Survey);
 			check_phase(data, candidates, mode, Phase::Drilldown);
 			check_phase(data, candidates, mode, Phase::Verify);
+			check_impact(data, candidates, mode);
 			for projection in [false, true] {
 				let Some(result) = fuzz_support::render(data, mode, projection, candidates) else {
 					continue; // Original UTF-8/policy admission rejected these bytes.
@@ -221,6 +223,56 @@ fn check_phase(data: &[u8], candidates: [[u8; 16]; 3], mode: DataMode, phase: Ph
 		},
 	}
 	assert_eq!(parse(&parts[2])["note"], raw);
+}
+
+/// The impact projections: host scalars and the predecessor under `server`,
+/// the same agent text in the `assignments` and `profile` parts, the
+/// changed paths under `agent`, one boundary for all five.
+fn check_impact(data: &[u8], candidates: [[u8; 16]; 3], mode: DataMode) {
+	let Some(fuzz_support::ImpactRender { prompt, spans, commit, admitted }) =
+		fuzz_support::render_impact(data, mode, candidates)
+	else {
+		return; // The lease owner rejected these bytes as agent text.
+	};
+	let raw = admitted.as_str();
+	let escaped = serde_json::to_string(raw).unwrap_or_else(|error| panic!("oracle: {error}"));
+	let expected = candidates
+		.iter()
+		.map(|bytes| bytes.iter().map(|byte| format!("{byte:02x}")).collect::<String>())
+		.find(|candidate| !escaped.contains(candidate) && !commit.contains(candidate));
+	let Some(expected) = expected else {
+		assert!(matches!(prompt, Err(PromptError::Collision)));
+		return;
+	};
+	let prompt = prompt.unwrap_or_else(|error| panic!("bounded admitted render: {error}"));
+	let [context, predecessor, assignments, changed, profile] = &spans;
+	let parts = decode_labelled(
+		prompt.expose(),
+		&[
+			(context, "job_context", "server"),
+			(predecessor, "predecessor", "server"),
+			(assignments, "assignments", "agent"),
+			(changed, "changed_paths", "agent"),
+			(profile, "profile", "agent"),
+		],
+		"",
+		&expected,
+		mode,
+	);
+	let parse = |text: &str| -> Value {
+		serde_json::from_str(text).unwrap_or_else(|error| panic!("projection: {error}"))
+	};
+	let context = parse(&parts[0]);
+	assert_eq!(context["phase"], "survey");
+	assert_eq!(context["recipe"], "impact");
+	assert_eq!(context["checkout_commit"], commit.as_str());
+	assert_eq!(context["terminal_action"], "finalize_survey");
+	assert_eq!(parse(&parts[1])["generation_id"], 2);
+	let assignment = parse(&parts[2]);
+	assert_eq!(assignment[0]["objective"], raw);
+	assert_eq!(assignment[0]["removed_refs"][0]["path"], "src/old.rs");
+	assert_eq!(parse(&parts[3])["truncated"], true);
+	assert_eq!(parse(&parts[4])["note"], raw);
 }
 
 pub fn worker_prompt_render_test<Out: test_logger::Output>(data: &[u8], _out: Out) {

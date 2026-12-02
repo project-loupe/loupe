@@ -6,8 +6,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use loupe_core::review_metadata::ReviewCommit;
 use loupe_proto::review_api::PhaseLimitsResponse;
 use loupe_proto::review_lease::{
-	AssignedReviewFinding, AssignedReviewLead, FrozenReviewProfile, ReviewAssignments,
-	ReviewGeneration, ReviewLimits,
+	AssignedReviewFinding, AssignedReviewLead, ChangedPaths, FrozenReviewProfile,
+	ImpactAssignments, ReviewAssignments, ReviewGeneration, ReviewLimits, ReviewSurveyContext,
 };
 use loupe_provenance::{Agent, Repo, Server};
 
@@ -24,6 +24,9 @@ fn unix_seconds(now: SystemTime) -> i64 {
 
 /// The prompt for one prepared survey attempt launched at `now`.
 pub fn survey_prompt(prepared: &PreparedSurvey, now: SystemTime) -> Result<Prompt, PromptError> {
+	if let Some(impact) = ImpactPromptInput::from_prepared(prepared) {
+		return impact.builder(now)?.render();
+	}
 	SurveyPromptInput::from(prepared).builder(now)?.render()
 }
 
@@ -199,6 +202,176 @@ pub(crate) fn fuzz_spans() -> [String; 3] {
 	[
 		[PREAMBLE, ORDINARY, RULES, RETRY, CONTEXT_NOTE].concat(),
 		String::new(),
+		PROFILE_NOTE.to_owned(),
+	]
+}
+
+/// The parts of a prepared impact survey the prompt reads.
+pub(crate) struct ImpactPromptInput<'a> {
+	pub attempt: std::num::NonZeroU32,
+	pub repo_id: i64,
+	pub generation: &'a ReviewGeneration<Server>,
+	pub predecessor: &'a ReviewGeneration<Server>,
+	pub checkout_commit: &'a ReviewCommit<Repo>,
+	pub limits: &'a ReviewLimits,
+	pub phase_limits: &'a PhaseLimitsResponse,
+	pub profile: &'a FrozenReviewProfile<Agent, Server>,
+	pub assignments: &'a ImpactAssignments<Agent>,
+	pub changed_paths: &'a ChangedPaths<Agent>,
+}
+
+impl<'a> ImpactPromptInput<'a> {
+	/// `None` unless `p` is an impact survey.
+	fn from_prepared(p: &'a PreparedSurvey) -> Option<Self> {
+		let ReviewSurveyContext::Impact {
+			predecessor,
+			profile: leased,
+			assignments,
+			changed_paths,
+			..
+		} = &p.context
+		else {
+			return None;
+		};
+		Some(Self {
+			attempt: p.attempt,
+			repo_id: p.repo_id,
+			generation: &p.generation,
+			predecessor,
+			checkout_commit: &p.commit,
+			limits: &p.limits,
+			phase_limits: &p.phase_limits,
+			profile: p.profile.as_ref().unwrap_or(leased),
+			assignments,
+			changed_paths,
+		})
+	}
+
+	pub(crate) fn builder(&self, now: SystemTime) -> Result<PromptBuilder<'a>, PromptError> {
+		let mut builder = PromptBuilder::new(PREAMBLE);
+		builder.instruction(IMPACT)?;
+		builder.instruction(UNTRUSTED_CONTENT)?;
+		builder.instruction(IMPACT_RULES)?;
+		if self.attempt.get() > 1 {
+			builder.instruction(IMPACT_RETRY)?;
+		}
+		builder.instruction(CONTEXT_NOTE)?;
+		builder.survey_context(&SurveyJobContext {
+			recipe: SurveyRecipe::Impact,
+			attempt: self.attempt,
+			repo_id: self.repo_id,
+			generation: self.generation,
+			checkout_commit: self.checkout_commit,
+			limits: self.limits,
+			capacity: self.phase_limits,
+			now: unix_seconds(now),
+		})?;
+		builder.instruction(PREDECESSOR_NOTE)?;
+		builder.predecessor(self.predecessor)?;
+		builder.instruction(IMPACT_ASSIGNMENTS_NOTE)?;
+		builder.impact_assignments(self.assignments)?;
+		builder.instruction(CHANGED_PATHS_NOTE)?;
+		builder.changed_path_list(self.changed_paths)?;
+		builder.instruction(PROFILE_NOTE)?;
+		builder.data_json("profile", &self.profile.profile)?;
+		Ok(builder)
+	}
+}
+
+const IMPACT: &str = r#"
+You are the impact agent of a Loupe security review campaign. The branch
+moved from the predecessor generation's commit to the commit checked out at
+`/workdir`. The server already carried every review unit the change cannot
+reach, with its conclusion. The `assignments` block lists the units the
+change touched, with their ids and assignment epochs; an earlier agent wrote
+their titles, objectives and source refs. Decide for each assigned unit
+whether its carried conclusion still holds:
+
+1. Read the `changed_paths` block and trace how each change reaches the
+   unit's source refs, its dependants and what its prior conclusion rested
+   on.
+2. Classify every assigned unit with `classify_review_unit`:
+   - `carry`: the change cannot affect the unit's conclusion. Give the
+     rationale and the unit's refs as they stand in this checkout.
+   - `re_review`: the change may affect it, and a later coverage job
+     reviews the unit again. Give its current refs and, if useful, a
+     reason.
+   - `retire`: the unit's scope no longer exists. Give the rationale. A
+     unit that should be split or merged is retired and replaced through
+     `propose_review_unit`.
+3. When a change reaches a unit the server carried, find it with
+   `list_carried_review_units` and pull it back with
+   `reopen_carried_review_unit`, giving the reason.
+4. Record dispositions for added, changed or moved paths that no unit
+   maps with `submit_inventory_disposition`.
+5. Call `finalize_survey`.
+"#;
+
+const IMPACT_RULES: &str = r#"
+Widen only. You may widen what is reviewed again, never narrow it; when in
+doubt, choose `re_review`. Every ref you give must exist in this
+checkout, or the call is refused. The server enforces floors and records
+a narrower decision as `re_review` instead: a unit with removed refs is
+carried only when its current refs name a replacement path, and
+reviewing or retiring a unit also reviews its declared dependants again.
+The classification result tells you when the server widened your
+decision.
+
+Deleted and moved refs. A unit's `removed_refs` name paths deleted since
+the predecessor; such a unit is carried only when its current refs name a
+path that replaces them. Its `moved_refs` pair a ref's old path with the
+new path of the same unchanged file, and its `source_refs` already use the
+new path.
+
+Changed paths. The `changed_paths` block lists added, changed, deleted and
+moved paths. When its `truncated` is true, more paths changed than it
+lists: never assume an unlisted path is unchanged, and page through all of
+them with `list_changed_paths`. A change to a dependency manifest,
+lockfile or build script reaches every unit; the server then reviews every
+unit again without an impact survey, so you never classify after one.
+
+Checkpoint as you go. Submit each classification, unit and disposition as
+soon as it is complete; never hold work back for the end. Retry a failed
+write with the same client key; use a new key only for new content.
+
+Deadlines. Every tool result ends with a `[loupe status]` line showing the
+time left, the remaining review-unit capacity and the touched units still
+unclassified. After `submit_by`, open no new inquiry: new review units,
+candidate queries, carried-unit listings and reopenings are refused, while
+classifications, dispositions and `finalize_survey` stay open. Classify
+each remaining assigned unit, as `re_review` where you could not finish,
+then finalize. An assigned unit left unclassified is reviewed again.
+`finalize_survey` is always reachable and is the mandatory last action of
+this job; use `partial` when the work is incomplete. The job is killed at
+the hard deadline, and anything not yet submitted is lost.
+"#;
+
+const IMPACT_RETRY: &str = r#"
+This is a retry. Earlier attempts of this job may have classified units or
+reopened carried ones; resending the identical call with the same client
+key replays it, and the classification result counts the touched units
+still unclassified.
+"#;
+
+const PREDECESSOR_NOTE: &str = "\nThe `predecessor` block names the generation this one \
+succeeds and its commit.\n";
+
+const IMPACT_ASSIGNMENTS_NOTE: &str = "\nThe `assignments` block lists the touched units to \
+classify: agent-written text from an earlier survey, with the server's removed and moved refs, \
+declared dependants and prior conclusion.\n";
+
+const CHANGED_PATHS_NOTE: &str = "\nThe `changed_paths` block lists the paths that differ \
+from the predecessor, as repository paths.\n";
+
+/// The static spans of an impact retry prompt, before its `job_context`,
+/// `predecessor`, `assignments`, `changed_paths` and `profile` parts.
+#[cfg(any(test, fuzzing))]
+pub(crate) fn impact_fuzz_spans() -> [String; 5] {
+	[
+		[PREAMBLE, IMPACT, UNTRUSTED_CONTENT, IMPACT_RULES, IMPACT_RETRY, CONTEXT_NOTE].concat(),
+		PREDECESSOR_NOTE.to_owned(),
+		IMPACT_ASSIGNMENTS_NOTE.to_owned(),
+		CHANGED_PATHS_NOTE.to_owned(),
 		PROFILE_NOTE.to_owned(),
 	]
 }
@@ -542,3 +715,7 @@ mod drilldown_tests;
 #[cfg(test)]
 #[path = "prompts_verify_tests.rs"]
 mod verify_tests;
+
+#[cfg(test)]
+#[path = "prompts_impact_tests.rs"]
+mod impact_tests;
