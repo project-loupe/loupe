@@ -47,6 +47,41 @@ impl DiffCounts {
 	}
 }
 
+/// How far a comparison has read, and what it found so far.
+#[derive(Default)]
+struct Progress {
+	old_read: u64,
+	new_read: u64,
+	added: u64,
+	changed: u64,
+	deleted: u64,
+	unchanged: u64,
+}
+
+impl Progress {
+	/// Counts that differ no more than the final ones and leave at least as
+	/// much unchanged, for inventories of the given lengths. Each move pairs
+	/// one deleted with one added entry, so at least the larger of the two
+	/// remains. Each later unchanged entry is read from both inventories.
+	fn bound(&self, lengths: [u64; 2]) -> DiffCounts {
+		let remaining =
+			lengths[0].saturating_sub(self.old_read).min(lengths[1].saturating_sub(self.new_read));
+		bound(self.changed, self.added.max(self.deleted), self.unchanged, remaining)
+	}
+}
+
+/// Counts with the fewest differing paths, `changed` plus `unpaired`, and the
+/// most unchanged ones, `unchanged` plus `remaining`, a comparison can end with.
+pub(crate) fn bound(changed: u64, unpaired: u64, unchanged: u64, remaining: u64) -> DiffCounts {
+	DiffCounts {
+		added: 0,
+		changed: changed.saturating_add(unpaired),
+		deleted: 0,
+		moved: 0,
+		unchanged: unchanged.saturating_add(remaining),
+	}
+}
+
 /// What became of one source ref's path.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum PathFate<'a> {
@@ -81,6 +116,14 @@ pub enum DiffError<E> {
 	Read(E),
 	/// An inventory is not in strict raw path order.
 	Unordered,
+	/// An inventory holds more entries than its stated length.
+	Overlong,
+}
+
+/// A difference within a limit, or the knowledge that it exceeds the limit.
+pub enum Bounded<S: loupe_provenance::Source> {
+	Within(InventoryDiff<S>),
+	OverLimit,
 }
 
 impl<S: loupe_provenance::Source> InventoryDiff<S> {
@@ -89,45 +132,88 @@ impl<S: loupe_provenance::Source> InventoryDiff<S> {
 		old: impl IntoIterator<Item = Result<ManifestEntry<S>, E>>,
 		new: impl IntoIterator<Item = Result<ManifestEntry<S>, E>>,
 	) -> Result<Self, DiffError<E>> {
+		let diff = Self::compute_until(old, new, |_| Ok(false))?;
+		#[expect(clippy::expect_used, reason = "the predicate never stops the comparison")]
+		Ok(diff.expect("a comparison that never stops completes"))
+	}
+
+	/// Compares until `stop` returns true for the progress so far; `None`
+	/// when it did.
+	fn compute_until<E>(
+		old: impl IntoIterator<Item = Result<ManifestEntry<S>, E>>,
+		new: impl IntoIterator<Item = Result<ManifestEntry<S>, E>>,
+		mut stop: impl FnMut(&Progress) -> Result<bool, DiffError<E>>,
+	) -> Result<Option<Self>, DiffError<E>> {
 		let (mut old, mut new) = (Ordered::new(old.into_iter()), Ordered::new(new.into_iter()));
 		let (mut added, mut changed, mut deleted) = (Vec::new(), Vec::new(), Vec::new());
-		let mut unchanged = 0u64;
+		let mut progress = Progress::default();
 		let (mut before, mut after) = (old.next()?, new.next()?);
 		loop {
+			progress.added = added.len() as u64;
+			progress.changed = changed.len() as u64;
+			progress.deleted = deleted.len() as u64;
+			if stop(&progress)? {
+				return Ok(None);
+			}
 			match (before.take(), after.take()) {
 				(None, None) => break,
 				(Some(entry), None) => {
 					deleted.push(entry);
+					progress.old_read += 1;
 					before = old.next()?;
 				},
 				(None, Some(entry)) => {
 					added.push(entry);
+					progress.new_read += 1;
 					after = new.next()?;
 				},
 				(Some(left), Some(right)) => match left.raw_path().cmp(right.raw_path()) {
 					std::cmp::Ordering::Less => {
 						deleted.push(left);
+						progress.old_read += 1;
 						before = old.next()?;
 						after = Some(right);
 					},
 					std::cmp::Ordering::Greater => {
 						added.push(right);
+						progress.new_read += 1;
 						after = new.next()?;
 						before = Some(left);
 					},
 					std::cmp::Ordering::Equal => {
 						if left == right {
-							unchanged += 1;
+							progress.unchanged += 1;
 						} else {
 							changed.push(right);
 						}
+						progress.old_read += 1;
+						progress.new_read += 1;
 						before = old.next()?;
 						after = new.next()?;
 					},
 				},
 			}
 		}
-		Ok(Self::with_moves(added, changed, deleted, unchanged))
+		Ok(Some(Self::with_moves(added, changed, deleted, progress.unchanged)))
+	}
+
+	/// Like [`Self::compute`], for inventories of the given lengths, but
+	/// stops as soon as more than `percent` of the union certainly differ.
+	/// Until then only the differing entries are retained.
+	pub fn compute_within<E>(
+		old: impl IntoIterator<Item = Result<ManifestEntry<S>, E>>,
+		new: impl IntoIterator<Item = Result<ManifestEntry<S>, E>>, lengths: [u64; 2], percent: u8,
+	) -> Result<Bounded<S>, DiffError<E>> {
+		let diff = Self::compute_until(old, new, |progress| {
+			if progress.old_read > lengths[0] || progress.new_read > lengths[1] {
+				return Err(DiffError::Overlong);
+			}
+			Ok(progress.bound(lengths).exceeds_percent(percent))
+		})?;
+		Ok(match diff {
+			Some(diff) if !diff.counts().exceeds_percent(percent) => Bounded::Within(diff),
+			_ => Bounded::OverLimit,
+		})
 	}
 
 	fn with_moves(

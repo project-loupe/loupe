@@ -3,12 +3,13 @@
 //! mode selector per listing. Entries are sorted into two inventories unless a
 //! flag asks for input order. The oracle restates the classes from unordered
 //! maps: one class per path, and a move only for content that exactly one
-//! deleted and one added path hold in one mode.
+//! deleted and one added path hold in one mode. A bounded comparison must
+//! agree with it; flag bit 6 understates one stated length, bit 7 picks which.
 
 use std::collections::BTreeMap;
 
 use loupe_core::carry_plan::{plan_carry, CarryClass, PredecessorUnit, RefPath};
-use loupe_core::inventory_diff::{DiffError, InventoryDiff, PathFate};
+use loupe_core::inventory_diff::{Bounded, DiffError, InventoryDiff, PathFate};
 use loupe_core::inventory_manifest::ManifestEntry;
 use loupe_provenance::Agent;
 
@@ -48,8 +49,34 @@ pub fn do_test(data: &[u8]) {
 		return;
 	}
 	let Ok(diff) = computed else { panic!("ordered inventories must compare") };
+	check_bounded(&diff, &old, &new, percent, flags);
 	check(&diff, &old.iter().cloned().collect(), &new.iter().cloned().collect(), percent);
 	check_plan(&diff, &old, usize::from(flags >> 1), usize::from(percent));
+}
+
+/// A bounded comparison agrees with the full one, and refuses an inventory
+/// longer than stated when a flag shortens one of the stated lengths.
+fn check_bounded(
+	diff: &InventoryDiff<Agent>, old: &Inventory, new: &Inventory, percent: u8, flags: u8,
+) {
+	let mut lengths = [old.len() as u64, new.len() as u64];
+	let short = usize::from(flags >> 7);
+	if flags & 0x40 != 0 && lengths[short] > 0 {
+		lengths[short] -= 1;
+		assert!(matches!(
+			InventoryDiff::compute_within::<()>(stream(old), stream(new), lengths, percent),
+			Err(DiffError::Overlong) | Ok(Bounded::OverLimit)
+		));
+		return;
+	}
+	match InventoryDiff::compute_within::<()>(stream(old), stream(new), lengths, percent) {
+		Ok(Bounded::Within(bounded)) => {
+			assert!(!diff.counts().exceeds_percent(percent));
+			assert_eq!(bounded.counts(), diff.counts());
+		},
+		Ok(Bounded::OverLimit) => assert!(diff.counts().exceeds_percent(percent)),
+		Err(_) => panic!("ordered inventories of the stated lengths must compare"),
+	}
 }
 
 fn check(

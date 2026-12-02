@@ -178,3 +178,71 @@ fn diagnostics_do_not_reveal_paths() {
 	assert_eq!(fate, PathFate::Moved("private-new"));
 	assert!(!format!("{diff:?} {fate:?} {:?}", diff.moves()).contains("private"));
 }
+
+fn listing(
+	paths: impl IntoIterator<Item = String>,
+) -> Vec<Result<ManifestEntry<Agent>, &'static str>> {
+	paths.into_iter().map(|path| Ok(entry(path.as_bytes(), FILE, 1))).collect()
+}
+fn numbered(prefix: &str, count: usize) -> Vec<String> {
+	(0..count).map(|index| format!("{prefix}{index:04}")).collect()
+}
+
+#[test]
+fn a_bounded_difference_within_the_limit_is_the_full_difference() {
+	let old = numbered("a", 20);
+	let mut new = old.clone();
+	new[3] = "b".into();
+	new.sort();
+	let Bounded::Within(bounded) =
+		InventoryDiff::compute_within(listing(old.clone()), listing(new.clone()), [20, 20], 10)
+			.unwrap()
+	else {
+		panic!("one of twenty is within ten percent");
+	};
+	let full = InventoryDiff::compute(listing(old), listing(new)).unwrap();
+	assert_eq!(bounded.counts(), full.counts());
+	assert_eq!(moves(&bounded), moves(&full));
+}
+
+#[test]
+fn a_bounded_difference_stops_once_the_limit_is_certainly_exceeded() {
+	// Disjoint inventories: the read error after the first ten entries of each
+	// is never reached because the limit is certainly exceeded before it.
+	let mut old = listing(numbered("a", 10));
+	old.push(Err("unread"));
+	let mut new = listing(numbered("b", 10));
+	new.push(Err("unread"));
+	assert!(matches!(
+		InventoryDiff::compute_within(old, new, [20, 20], 10),
+		Ok(Bounded::OverLimit)
+	));
+}
+
+#[test]
+fn a_bounded_difference_over_the_limit_at_the_end_is_over_the_limit() {
+	let old = numbered("a", 10);
+	let mut new = old.clone();
+	new[0] = "b".into();
+	new[1] = "c".into();
+	new.sort();
+	assert!(matches!(
+		InventoryDiff::compute_within(listing(old), listing(new), [10, 10], 10),
+		Ok(Bounded::OverLimit)
+	));
+}
+
+#[test]
+fn a_bounded_difference_refuses_an_inventory_longer_than_stated() {
+	for lengths in [[2, 3], [3, 2]] {
+		assert!(matches!(
+			InventoryDiff::compute_within(
+				listing(numbered("a", 3)),
+				listing(numbered("a", 3)),
+				lengths,
+				100
+			),
+			Err(DiffError::Overlong)
+		));
+	}
+}

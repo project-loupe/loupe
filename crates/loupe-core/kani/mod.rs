@@ -668,6 +668,39 @@ fn diff_limit_is_exact_and_conservative() {
 	kani::cover!(moved == 1 && differing == 1 && exceeds, "a move counts");
 }
 
+// Bound: one-byte counts read so far, one-byte later additions, deletions,
+// changes and unchanged entries, any number of moves among them, and every
+// percentage. A comparison may stop early only when every way of finishing
+// it exceeds the limit.
+// invariant: I6
+#[kani::proof]
+fn bounded_diff_stops_only_when_the_final_difference_exceeds() {
+	use crate::inventory_diff::{bound, DiffCounts};
+	let [changed, added, deleted, unchanged, remaining]: [u8; 5] = kani::any();
+	let [more_changed, more_added, more_deleted, more_unchanged]: [u8; 4] = kani::any();
+	kani::assume(more_unchanged <= remaining);
+	let percent: u8 = kani::any();
+	let stops =
+		bound(changed.into(), u64::from(added.max(deleted)), unchanged.into(), remaining.into())
+			.exceeds_percent(percent);
+	let added = u64::from(added) + u64::from(more_added);
+	let deleted = u64::from(deleted) + u64::from(more_deleted);
+	let moved: u64 = kani::any();
+	kani::assume(moved <= added.min(deleted));
+	let last = DiffCounts {
+		added: added - moved,
+		changed: u64::from(changed) + u64::from(more_changed),
+		deleted: deleted - moved,
+		moved,
+		unchanged: u64::from(unchanged) + u64::from(more_unchanged),
+	};
+	if stops {
+		assert!(last.exceeds_percent(percent));
+	}
+	kani::cover!(stops && percent == 10 && remaining > 0, "stops before the end");
+	kani::cover!(!stops && last.exceeds_percent(percent), "exceeds only at the end");
+}
+
 // Bound: every pair of ascending key sequences of up to three entries over
 // byte keys, which reaches repeated keys on either side. Unwind 8 covers six merge steps.
 // invariant: I6
