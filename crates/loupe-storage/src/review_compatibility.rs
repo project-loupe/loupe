@@ -58,7 +58,8 @@ pub(crate) fn reset_raw(tx: &Transaction<'_>, generation: i64, now: i64) -> Resu
 	if !matches!(state.as_str(), "active" | "building") {
 		return Err(Error::Conflict(Conflict::GenerationState));
 	}
-	if tx.query_row("SELECT EXISTS(SELECT 1 FROM review_generations WHERE repo_id=?1 AND generation_id<>?2 AND state IN('active','building'))",params![repo,generation],|r|r.get::<_,bool>(0))? {
+	// A building successor of the reset generation is abandoned with it.
+	if tx.query_row("SELECT EXISTS(SELECT 1 FROM review_generations WHERE repo_id=?1 AND generation_id<>?2 AND state IN('active','building') AND NOT (state='building' AND predecessor_generation_id IS ?2))",params![repo,generation],|r|r.get::<_,bool>(0))? {
 		return Err(Error::Conflict(Conflict::ActiveGeneration));
 	}
 	// An unpinned active campaign also prevents the next ordinary open from
@@ -72,6 +73,7 @@ pub(crate) fn reset_raw(tx: &Transaction<'_>, generation: i64, now: i64) -> Resu
 	}
 	let busy=tx.query_row("SELECT EXISTS(SELECT 1 FROM jobs j WHERE j.state IN('queued','leased') AND (
 		j.generation_id=?1
+		OR j.generation_id IN(SELECT generation_id FROM review_generations WHERE predecessor_generation_id=?1 AND state='building')
 		OR EXISTS(SELECT 1 FROM job_assigned_review_units a JOIN review_units u ON u.review_unit_id=a.review_unit_id WHERE a.job_id=j.id AND u.generation_id=?1)
 		OR EXISTS(SELECT 1 FROM leads l WHERE l.lead_id=j.assigned_lead_id AND l.generation_id=?1)
 		OR EXISTS(SELECT 1 FROM finding_verification_intents i WHERE i.generation_id=?1 AND (i.admitted_job_id=j.id OR i.finding_id=j.target_finding_id))
@@ -87,6 +89,7 @@ pub(crate) fn reset_raw(tx: &Transaction<'_>, generation: i64, now: i64) -> Resu
 		[generation],
 		|r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
 	)?;
+	tx.execute("UPDATE review_generations SET state='retired',retired_at=?2,retired_reason='abandoned successor' WHERE predecessor_generation_id=?1 AND repo_id=?3 AND state='building'",params![generation,now,repo])?;
 	changed(tx.execute("UPDATE review_generations SET state='retired',retired_at=?2,retired_reason='operator compatibility reset' WHERE generation_id=?1 AND state IN('active','building')",params![generation,now])?,Conflict::GenerationState)?;
 	// Keep original kind/class, not-before, revision, priority, admitted job and
 	// evidence provenance. A reset is not permission to rebind or drop work.
