@@ -525,7 +525,9 @@ pub(crate) fn block_job_work_raw(
 	for table in ["lead_drilldown_intents", "finding_verification_intents"] {
 		tx.execute(&format!("UPDATE {table} SET state='blocked',not_before=NULL,block_reason=?2,updated_at=?3 WHERE admitted_job_id=?1 AND state='admitted'"),params![job_id,reason.as_str(),now])?;
 	}
-	unit_holds::block_job_work(tx, repo, job_id, reason, now)
+	unit_holds::block_job_work(tx, repo, job_id, reason, now)?;
+	crate::review_units::settle_job_impact_raw(tx, job_id)?;
+	Ok(())
 }
 
 #[cfg(test)]

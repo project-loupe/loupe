@@ -55,6 +55,7 @@ pub(crate) fn hold(
 				tx.execute("UPDATE review_unit_holds SET block_reason=?2,updated_at=?3 WHERE EXISTS(SELECT 1 FROM review_generations g WHERE g.generation_id=review_unit_holds.generation_id AND g.repo_id=?4) AND pending_batch_id IN(SELECT batch_id FROM survey_continuation_batches WHERE admitted_job_id=?1 AND repo_id=?4)",params![id,block,now,repo])?;
 				tx.execute("UPDATE survey_continuation_batches SET state='blocked',block_reason=?2,not_before=NULL WHERE admitted_job_id=?1 AND repo_id=?3 AND state='admitted'",params![id,block,repo])?;
 				tx.execute("UPDATE review_units SET status='deferred',defer_reason=?2 WHERE status='open' AND EXISTS(SELECT 1 FROM review_generations g WHERE g.generation_id=review_units.generation_id AND g.repo_id=?3) AND EXISTS(SELECT 1 FROM job_assigned_review_units a WHERE a.job_id=?1 AND a.review_unit_id=review_units.review_unit_id AND a.completed=0 AND a.assignment_epoch=review_units.assignment_epoch)",params![id,reason.diagnostic(),repo])?;
+				crate::review_units::settle_job_impact_raw(tx, id)?;
 			} n
 		},
 		Source::Lead(id)=>tx.execute("UPDATE lead_drilldown_intents SET state='blocked',block_reason=?2,not_before=NULL,updated_at=?3 WHERE lead_id=?1 AND repo_id=?4 AND state='pending'",params![id,block,now,repo])?,
@@ -64,7 +65,13 @@ pub(crate) fn hold(
 			if n>0 { tx.execute("UPDATE review_unit_holds SET block_reason=?2,updated_at=?3 WHERE pending_batch_id=?1 AND EXISTS(SELECT 1 FROM review_generations g WHERE g.generation_id=review_unit_holds.generation_id AND g.repo_id=?4)",params![id,block,now,repo])?; } n
 		},
 		Source::Unit(id)=>tx.execute("UPDATE review_units SET status='deferred',defer_reason=?2 WHERE review_unit_id=?1 AND status='open' AND EXISTS(SELECT 1 FROM review_generations g WHERE g.generation_id=review_units.generation_id AND g.repo_id=?3) AND NOT EXISTS(SELECT 1 FROM job_assigned_review_units a JOIN jobs j ON j.id=a.job_id WHERE a.review_unit_id=?1 AND j.state IN('queued','leased'))",params![id,reason.diagnostic(),repo])?,
-		Source::Ordinary(generation)=>tx.execute(&format!("UPDATE review_units SET status='deferred',defer_reason=?2 WHERE review_unit_id IN(SELECT u.review_unit_id FROM review_units u JOIN review_generations g ON g.generation_id=u.generation_id WHERE u.generation_id=?1 AND g.repo_id=?3 AND {})",*crate::review_units::UNIT_NEEDS_WORK),params![generation,reason.diagnostic(),repo])?,
+		Source::Ordinary(generation)=>{
+			let deferred=tx.execute(&format!("UPDATE review_units SET status='deferred',defer_reason=?2 WHERE review_unit_id IN(SELECT u.review_unit_id FROM review_units u JOIN review_generations g ON g.generation_id=u.generation_id WHERE u.generation_id=?1 AND g.repo_id=?3 AND {})",*crate::review_units::UNIT_NEEDS_WORK),params![generation,reason.diagnostic(),repo])?;
+			// An impact candidate that cannot be admitted leaves its touched
+			// units for review and stops asking for its changed paths.
+			deferred+tx.execute("UPDATE review_units SET impact_state='re_review' WHERE generation_id=?1 AND impact_state='pending' AND status='open' AND EXISTS(SELECT 1 FROM review_generations g WHERE g.generation_id=?1 AND g.repo_id=?2)",params![generation,repo])?
+				+tx.execute("UPDATE generation_path_changes SET handled=1 WHERE generation_id=?1 AND handled=0 AND EXISTS(SELECT 1 FROM review_generations g WHERE g.generation_id=?1 AND g.repo_id=?2)",params![generation,repo])?
+		},
 	};
 	Ok(changed > 0)
 }
@@ -122,4 +129,60 @@ pub(crate) fn page(
 			})
 		})?
 		.collect::<rusqlite::Result<_>>()?)
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	/// Generation 11 with unit 31 awaiting classification, assigned to the
+	/// queued job 101, and one unresolved added path.
+	fn pending_impact() -> crate::Db {
+		let db = crate::review_tests::fixture();
+		db.with_conn(|conn| {
+			conn.execute_batch(
+				"INSERT INTO review_units(review_unit_id,generation_id,client_review_unit_key,title,objective,source_refs,impact_state,created_at)
+				 VALUES(31,11,'touched','title','objective','[]','pending',0);
+				 INSERT INTO job_assigned_review_units(job_id,review_unit_id,position,assignment_epoch) VALUES(101,31,0,0);
+				 INSERT INTO generation_path_changes(generation_id,position,kind,old_path,new_path) VALUES(11,0,'added',NULL,x'61');",
+			)?;
+			Ok(())
+		})
+		.unwrap();
+		db
+	}
+
+	#[test]
+	fn a_quarantined_impact_survey_leaves_its_units_for_review() {
+		for source in [Source::Ordinary(11), Source::Job(101)] {
+			let db = pending_impact();
+			db.with_conn(|conn| {
+				hold(conn, 1, source, Reason::CompatibilityPolicy, 5)?;
+				let unit: (String, String) = conn.query_row(
+					"SELECT status,impact_state FROM review_units WHERE review_unit_id=31",
+					[],
+					|r| Ok((r.get(0)?, r.get(1)?)),
+				)?;
+				assert_eq!(unit, ("open".into(), "re_review".into()), "{source:?}");
+				Ok(())
+			})
+			.unwrap();
+		}
+	}
+
+	#[test]
+	fn a_quarantined_impact_candidate_stops_asking_for_its_changed_paths() {
+		let db = pending_impact();
+		db.with_conn(|conn| {
+			hold(conn, 1, Source::Ordinary(11), Reason::CompatibilityPolicy, 5)?;
+			let open: i64 = conn.query_row(
+				"SELECT COUNT(*) FROM generation_path_changes WHERE generation_id=11 AND handled=0",
+				[],
+				|r| r.get(0),
+			)?;
+			assert_eq!(open, 0);
+			Ok(())
+		})
+		.unwrap();
+	}
 }

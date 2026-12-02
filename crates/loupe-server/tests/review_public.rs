@@ -1814,3 +1814,35 @@ async fn an_impact_survey_resolves_a_new_path_with_a_unit_it_proposes() {
 		Some("mapped")
 	);
 }
+
+#[tokio::test]
+async fn an_impact_survey_that_exhausts_its_attempts_leaves_its_units_for_review() {
+	let f = memory(ReviewPolicy {
+		carry_change_limit_percent: 100,
+		max_attempts: 1,
+		..ReviewPolicy::default()
+	});
+	let (impact, unit, _) = impact_survey(&f).await;
+	let failure = post(
+		&f,
+		1,
+		&impact,
+		"complete",
+		json!({"protocol_version":4,"outcome":"failed","error":"Execution interrupted"}),
+	)
+	.await;
+	assert_eq!(failure["state"], "failed", "{failure}");
+	assert_eq!(
+		scalar(&f, &format!("SELECT COUNT(*) FROM review_units WHERE review_unit_id={unit} AND impact_state='re_review' AND status='open'")),
+		1,
+		"an unclassified unit is reviewed again, not deferred"
+	);
+	assert_eq!(
+		scalar(&f, "SELECT COUNT(*) FROM generation_path_changes WHERE handled=0"),
+		0,
+		"its changed paths ask for no further impact survey"
+	);
+	let coverage = phase(&f, 1, "review:survey:v1").await;
+	let lease = serde_json::to_value(&coverage.payload).unwrap();
+	assert_eq!(lease["context"]["recipe"], "ordinary", "{lease}");
+}

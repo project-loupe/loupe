@@ -37,6 +37,25 @@ pub(crate) fn settle_impact_raw(tx: &Connection, generation: i64) -> Result<usiz
 	)?)
 }
 
+/// The units a job was assigned that still await classification are
+/// reviewed again, open, when the job ends without classifying them. An
+/// impact job that ends so also stops its generation's changed paths from
+/// asking for another impact survey, as its finalize would; unresolved
+/// paths stay unresolved inventory for coverage work.
+pub(crate) fn settle_job_impact_raw(tx: &Connection, job: i64) -> Result<usize> {
+	let settled = tx.execute(
+		"UPDATE review_units SET impact_state='re_review',status='open',defer_reason=NULL WHERE impact_state='pending'
+		 AND review_unit_id IN(SELECT review_unit_id FROM job_assigned_review_units WHERE job_id=?1)",
+		[job],
+	)?;
+	tx.execute(
+		"UPDATE generation_path_changes SET handled=1 WHERE handled=0 AND generation_id=(
+		 SELECT generation_id FROM jobs WHERE id=?1 AND json_valid(recipe) AND json_extract(recipe,'$.recipe')='impact')",
+		[job],
+	)?;
+	Ok(settled)
+}
+
 string_enum!(Status { Open=>"open", Deferred=>"deferred", Retired=>"retired" });
 string_enum!(Priority { Urgent=>"urgent", High=>"high", Normal=>"normal", Background=>"background" });
 string_enum!(ImpactState { Pending=>"pending", Carry=>"carry", ReReview=>"re_review", Retire=>"retire" });
