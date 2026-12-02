@@ -41,6 +41,9 @@ pub struct ReviewPolicy {
 	/// A successor whose inventory differs from its predecessor's in more
 	/// than this share of paths is reviewed fresh instead of carried.
 	pub carry_change_limit_percent: u8,
+	/// A campaign opened when a repository's last fresh review is at least
+	/// this old reviews it afresh, unless the repository sets its own.
+	pub fresh_review_interval_seconds: i64,
 }
 impl Default for ReviewPolicy {
 	fn default() -> Self {
@@ -78,6 +81,8 @@ impl Default for ReviewPolicy {
 			drilldown_token_budget: None,
 			verify_token_budget: None,
 			carry_change_limit_percent: 10,
+			fresh_review_interval_seconds:
+				loupe_storage::campaign_workflow::DEFAULT_FRESH_REVIEW_INTERVAL_SECONDS,
 		}
 	}
 }
@@ -267,6 +272,10 @@ impl ReviewPolicy {
 			self.carry_change_limit_percent <= 100,
 			"carry_change_limit_percent must be at most 100",
 		);
+		require(
+			self.fresh_review_interval_seconds >= 1,
+			"fresh_review_interval_seconds must be at least 1",
+		);
 		if violations.is_empty() {
 			Ok(())
 		} else {
@@ -455,6 +464,9 @@ impl crate::config::ReviewSection {
 			carry_change_limit_percent: self
 				.carry_change_limit_percent
 				.unwrap_or(defaults.carry_change_limit_percent),
+			fresh_review_interval_seconds: self
+				.fresh_review_interval_seconds
+				.unwrap_or(defaults.fresh_review_interval_seconds),
 		};
 		policy.validate_v2()?;
 		Ok(policy)

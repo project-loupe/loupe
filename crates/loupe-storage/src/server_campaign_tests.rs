@@ -37,6 +37,7 @@ fn request(
 		requested_ref: reference,
 		base_sha: None,
 		kind_hint: KindHint::Incremental,
+		fresh: false,
 	}
 }
 
@@ -469,6 +470,8 @@ fn pin_selects_active_continuation_or_matching_successor() {
 				)?;
 				ready(tx, active)?;
 				generations::activate(&crate::test_support::scope(tx, 1), active, 1)?;
+				// A recent fresh review keeps the interval from making it fresh.
+				tx.execute("UPDATE registered_repos SET last_fresh_review_at=1 WHERE id=1", [])?;
 				let successor = if reuse_successor {
 					Some(generations::create(
 						&crate::test_support::scope(tx, 1),

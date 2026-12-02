@@ -218,6 +218,7 @@ pub fn open_campaign(db: &loupe_storage::Db, base_sha: Option<&str>) {
 				)),
 				base_sha: base.as_ref(),
 				kind_hint: campaign::KindHint::Incremental,
+				fresh: false,
 			},
 			&policy(),
 			now(),

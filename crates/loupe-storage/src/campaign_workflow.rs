@@ -46,6 +46,8 @@ pub struct OpenCampaign<'a, S: Source> {
 	pub requested_ref: RequestedRef<'a, S>,
 	pub base_sha: Option<&'a BoundedText<RevisionText, S>>,
 	pub kind_hint: KindHint,
+	/// Review the repository afresh instead of carrying prior work forward.
+	pub fresh: bool,
 }
 
 // debug-ok: opening outcomes contain only closed states and integer campaign/job IDs.
@@ -61,8 +63,21 @@ fn get(scope: &RepoScope<'_>, id: i64) -> Result<campaigns::Campaign> {
 	campaigns::get(scope, id)?.ok_or(Error::NotFound(Entity::Campaign, id))
 }
 
+/// The fresh-review interval when neither the repository nor the server
+/// sets one: 56 days.
+pub const DEFAULT_FRESH_REVIEW_INTERVAL_SECONDS: i64 = 56 * 86_400;
+
 pub fn open<S: Source>(
 	scope: &RepoScope<'_>, new: &OpenCampaign<'_, S>, policy: &CampaignPolicyV2, now: i64,
+) -> Result<Opened> {
+	open_with(scope, new, policy, DEFAULT_FRESH_REVIEW_INTERVAL_SECONDS, now)
+}
+
+/// Opens a campaign; `fresh_review_interval_seconds` applies to repositories
+/// without an interval of their own.
+pub fn open_with<S: Source>(
+	scope: &RepoScope<'_>, new: &OpenCampaign<'_, S>, policy: &CampaignPolicyV2,
+	fresh_review_interval_seconds: i64, now: i64,
 ) -> Result<Opened> {
 	scope.require_operator()?;
 	policy.validate()?;
@@ -135,6 +150,18 @@ pub fn open<S: Source>(
 		},
 		now,
 	)?;
+	if initial == campaigns::Recipe::Incremental {
+		let reason = if new.fresh {
+			Some(campaigns::FreshReason::Requested)
+		} else {
+			fresh_review_due(scope, fresh_review_interval_seconds, now)?
+				.then_some(campaigns::FreshReason::Interval)
+		};
+		tx.execute(
+			"UPDATE review_campaigns SET fresh_reason=?2 WHERE campaign_id=?1",
+			params![campaign_id, reason.map(|reason| reason.as_str())],
+		)?;
+	}
 	if initial == campaigns::Recipe::Reconciliation {
 		let summary = campaigns::summarize(scope, campaign_id)?;
 		campaigns::finish_scheduled(
@@ -151,6 +178,19 @@ pub fn open<S: Source>(
 		pin(scope, campaign_id, job_id, sha, now)?;
 	}
 	Ok(Opened::Created { campaign_id, job_id })
+}
+
+/// Whether the repository's last fresh review is at least its interval old,
+/// or the server's when it has none. A repository that has an active
+/// generation but no recorded fresh review is due.
+fn fresh_review_due(scope: &RepoScope<'_>, default_interval: i64, now: i64) -> Result<bool> {
+	let (last, interval): (Option<i64>, Option<i64>) = scope.conn.query_row(
+		"SELECT last_fresh_review_at,fresh_review_interval_seconds FROM registered_repos WHERE id=?1",
+		[scope.repo_id],
+		|r| Ok((r.get(0)?, r.get(1)?)),
+	)?;
+	let interval = interval.unwrap_or(default_interval);
+	Ok(last.is_none_or(|last| now.saturating_sub(last) >= interval))
 }
 
 /// A complete, lowercase Git object id (SHA-1 or SHA-256). The pinned commit
@@ -559,6 +599,7 @@ mod tests {
 						requested_ref: RequestedRef::Branch(&reference),
 						base_sha: None,
 						kind_hint: KindHint::Incremental,
+						fresh: false,
 					},
 					&invalid,
 					1,
@@ -613,6 +654,7 @@ mod tests {
 							requested_ref: RequestedRef::Branch(&reference),
 							base_sha: None,
 							kind_hint: KindHint::Incremental,
+							fresh: false,
 						},
 						&policy,
 						0,
@@ -631,6 +673,125 @@ mod tests {
 			)
 			.unwrap();
 		}
+	}
+
+	const ACTIVE: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+	const DAY: i64 = 86_400;
+
+	/// Repository 1 with one active generation at `ACTIVE` and no campaign;
+	/// `last` and `interval` are its fresh-review columns.
+	fn reviewed(last: Option<i64>, interval: Option<i64>) -> Db {
+		let db = crate::review_tests::fixture();
+		db.with_conn(|conn| {
+			conn.execute_batch(
+				"DELETE FROM jobs; DELETE FROM review_campaigns; DELETE FROM review_generations WHERE generation_id=12;",
+			)?;
+			conn.execute(
+				"UPDATE review_generations SET generation_commit_sha=?1,workflow_contract_version=?2 WHERE generation_id=11",
+				params![ACTIVE, loupe_core::WORKFLOW_CONTRACT_VERSION],
+			)?;
+			conn.execute(
+				"UPDATE registered_repos SET last_fresh_review_at=?1,fresh_review_interval_seconds=?2 WHERE id=1",
+				params![last, interval],
+			)?;
+			Ok(())
+		})
+		.unwrap();
+		db
+	}
+
+	fn open_reviewed(
+		db: &Db, fresh: bool, pinned: Option<&str>, now: i64,
+	) -> (Option<campaigns::FreshReason>, Opened) {
+		let reference = crate::test_support::text(pinned.unwrap_or("main")).unwrap();
+		crate::scope::with_operator_repository(
+			db,
+			&crate::test_support::operator_ingress(),
+			crate::scope::OperatorTarget::Repository(1),
+			|scope| {
+				let opened = open_with(
+					scope,
+					&OpenCampaign {
+						trigger: campaigns::Trigger::Manual,
+						requested_ref: match pinned {
+							Some(_) => RequestedRef::Pinned(&reference),
+							None => RequestedRef::Branch(&reference),
+						},
+						base_sha: None,
+						kind_hint: KindHint::Incremental,
+						fresh,
+					},
+					&CampaignPolicyV2::default(),
+					56 * DAY,
+					now,
+				)?;
+				let (Opened::Created { campaign_id, .. } | Opened::Coalesced { campaign_id }) =
+					opened
+				else {
+					panic!("opened")
+				};
+				Ok((campaigns::get(scope, campaign_id)?.unwrap().fresh_reason, opened))
+			},
+		)
+		.unwrap()
+	}
+
+	#[test]
+	fn a_campaign_is_fresh_on_request_or_when_the_interval_has_passed() {
+		let now = 100 * DAY;
+		for (last, interval, fresh, expected) in [
+			(Some(now - DAY), None, false, None),
+			(Some(now - DAY), None, true, Some(campaigns::FreshReason::Requested)),
+			(Some(now - 56 * DAY + 1), None, false, None),
+			(Some(now - 56 * DAY), None, false, Some(campaigns::FreshReason::Interval)),
+			(Some(now - 2 * DAY), Some(DAY), false, Some(campaigns::FreshReason::Interval)),
+			(Some(now - 57 * DAY), Some(60 * DAY), false, None),
+			(None, None, false, Some(campaigns::FreshReason::Interval)),
+		] {
+			let db = reviewed(last, interval);
+			assert_eq!(
+				open_reviewed(&db, fresh, None, now).0,
+				expected,
+				"last {last:?}, interval {interval:?}, requested {fresh}"
+			);
+		}
+	}
+
+	#[test]
+	fn a_first_review_is_never_marked_fresh() {
+		let db = reviewed(None, None);
+		db.with_conn(|conn| {
+			conn.execute_batch("DELETE FROM review_generations WHERE repo_id=1")?;
+			Ok(())
+		})
+		.unwrap();
+		assert_eq!(open_reviewed(&db, true, None, 100 * DAY).0, None);
+	}
+
+	#[test]
+	fn a_fresh_campaign_at_the_active_commit_builds_a_fresh_successor() {
+		let db = reviewed(Some(100 * DAY), None);
+		db.with_conn(|conn| {
+			assert_eq!(
+				generations::choose_raw(conn, 1, ACTIVE, false, 0)?,
+				generations::Choice { generation: 11, predecessor: None },
+				"an ordinary campaign at the active commit pins the active generation"
+			);
+			Ok(())
+		})
+		.unwrap();
+		open_reviewed(&db, true, Some(ACTIVE), 100 * DAY);
+		let (generation, predecessor, commit, state): (i64, Option<i64>, String, String) = db
+			.with_conn(|conn| {
+				Ok(conn.query_row(
+					"SELECT g.generation_id,g.predecessor_generation_id,g.generation_commit_sha,g.state FROM review_campaigns c JOIN review_generations g ON g.generation_id=c.generation_id",
+					[],
+					|r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+				)?)
+			})
+			.unwrap();
+		assert_ne!(generation, 11, "a fresh review does not reuse the active generation");
+		assert_eq!((predecessor, commit.as_str(), state.as_str()), (Some(11), ACTIVE, "building"));
 	}
 
 	#[test]

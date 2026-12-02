@@ -75,6 +75,7 @@ fn fixture() -> Fixture {
 				requested_ref: campaign::RequestedRef::Branch(&reference),
 				base_sha: None,
 				kind_hint: campaign::KindHint::Incremental,
+				fresh: false,
 			},
 			&policy,
 			now(),

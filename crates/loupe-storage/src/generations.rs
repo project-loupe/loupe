@@ -151,8 +151,8 @@ pub struct Choice {
 	pub predecessor: Option<i64>,
 }
 
-/// One rule for every pin (D-10): the active generation at its own commit;
-/// otherwise a building successor of the active generation at `commit` is
+/// One rule for every pin (D-10): the active generation at its own commit,
+/// unless the campaign is fresh; otherwise a building successor of the active generation at `commit` is
 /// resumed, unless the campaign is fresh and no fresh campaign built it.
 /// Every other building generation of the repository is abandoned, and a new
 /// one is created when none is resumed.
@@ -170,6 +170,7 @@ pub(crate) fn choose_raw(
 	if let Some((id, sha, version)) = &active
 		&& sha == commit
 		&& *version == contract
+		&& !fresh
 	{
 		return Ok(Choice { generation: *id, predecessor: None });
 	}

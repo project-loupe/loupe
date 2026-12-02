@@ -12,8 +12,14 @@ use super::policy::ReviewPolicy;
 pub fn open<S: Source>(
 	scope: &RepoScope<'_>, new: &OpenCampaign<'_, S>, policy: &ReviewPolicy, now: i64,
 ) -> Result<Opened> {
-	let policy = policy.snapshot_v2().map_err(|_| Error::Conflict(Conflict::CampaignPolicy))?;
-	loupe_storage::campaign_workflow::open(scope, new, &policy, now)
+	let snapshot = policy.snapshot_v2().map_err(|_| Error::Conflict(Conflict::CampaignPolicy))?;
+	loupe_storage::campaign_workflow::open_with(
+		scope,
+		new,
+		&snapshot,
+		policy.fresh_review_interval_seconds,
+		now,
+	)
 }
 
 pub fn try_finish(scope: &RepoScope<'_>, campaign_id: i64, now: i64) -> Result<Option<Finish>> {

@@ -24,6 +24,7 @@ fn request(
 		requested_ref: reference,
 		base_sha: None,
 		kind_hint: KindHint::Incremental,
+		fresh: false,
 	}
 }
 

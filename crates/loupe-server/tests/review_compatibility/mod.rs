@@ -84,6 +84,7 @@ async fn quiescent_reset_purges_derived_state_and_next_open_bootstraps() {
 				requested_ref: campaign::RequestedRef::Pinned(&common::marked::operator::text(SHA)),
 				base_sha: None,
 				kind_hint: campaign::KindHint::Incremental,
+				fresh: false,
 			},
 			&ReviewPolicy::default(),
 			now(),
