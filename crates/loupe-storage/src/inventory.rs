@@ -9,6 +9,7 @@ use crate::review::{is_unique, parsed, string_enum};
 use crate::{ownership, Conflict, Error, Ownership, Result};
 string_enum!(EntryKind { Tracked => "tracked", Submodule => "submodule" });
 string_enum!(Disposition { Mapped => "mapped", Context => "context", Excluded => "excluded", Unresolved => "unresolved" });
+string_enum!(PathChangeKind { Added => "added", Changed => "changed", Deleted => "deleted", Moved => "moved" });
 pub const MAX_ENTRIES: usize = 4096;
 pub const MAX_RAW_PATH_BYTES: usize = loupe_core::inventory_manifest::MAX_PATH_BYTES;
 
@@ -300,6 +301,24 @@ pub(crate) fn validate_stored_rows(conn: &Connection) -> Result<()> {
 		"generation_inventory",
 		"created_at,manifest_position,git_mode,disposition_revision",
 		|_| Ok::<_, rusqlite::Error>(()),
+	)
+}
+/// Path changes of a successor against its predecessor, stored in schema v8
+/// before any writer exists.
+pub(crate) fn validate_stored_path_changes(conn: &Connection) -> Result<()> {
+	crate::migrations::admission::scan(
+		conn,
+		"generation_path_changes",
+		"generation_id,position,kind,old_path,new_path,handled",
+		|r| -> rusqlite::Result<()> {
+			let _: PathChangeKind = parsed(r, 2)?;
+			crate::ingress::optional_raw_path(r, 3)?;
+			crate::ingress::optional_raw_path(r, 4)?;
+			if !matches!(r.get::<_, i64>(5)?, 0 | 1) {
+				return Err(crate::review::invalid_scalar(5));
+			}
+			Ok(())
+		},
 	)
 }
 pub fn verify_refs(

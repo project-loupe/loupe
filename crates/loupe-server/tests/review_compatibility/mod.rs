@@ -28,9 +28,9 @@ pub(super) async fn reset(
 	state: &AppState, generation: i64, peer: &PeerCert,
 ) -> (StatusCode, Value) {
 	let mut req = Request::post(format!("/v1/review-generations/{generation}/reset"))
-		.header(PROTOCOL_VERSION_HEADER, "3")
+		.header(PROTOCOL_VERSION_HEADER, "4")
 		.header("content-type", "application/json")
-		.body(Body::from(r#"{"protocol_version":3}"#))
+		.body(Body::from(r#"{"protocol_version":4}"#))
 		.unwrap();
 	req.extensions_mut().insert(peer.clone());
 	let response = router(state.clone()).call(req).await.unwrap();
@@ -185,12 +185,12 @@ async fn reset_requires_strict_bounded_protocol_and_active_admin() {
 	let generation = prepare(&f).await;
 	let peer = admin(&f.state, &f.offline);
 	for (raw, version, authenticated, expected) in [
-		(r#"{"protocol_version":3,"extra":true}"#.to_string(), "3", true, 400),
-		(r#"{"protocol_version":3,"protocol_version":3}"#.to_string(), "3", true, 400),
-		(r#"{"protocol_version":2}"#.to_string(), "3", true, 400),
-		(r#"{"protocol_version":3}"#.to_string(), "2", true, 400),
-		(" ".repeat(8193), "3", true, 413),
-		(r#"{"protocol_version":3}"#.to_string(), "3", false, 401),
+		(r#"{"protocol_version":4,"extra":true}"#.to_string(), "4", true, 400),
+		(r#"{"protocol_version":4,"protocol_version":4}"#.to_string(), "4", true, 400),
+		(r#"{"protocol_version":3}"#.to_string(), "4", true, 400),
+		(r#"{"protocol_version":4}"#.to_string(), "3", true, 400),
+		(" ".repeat(8193), "4", true, 413),
+		(r#"{"protocol_version":4}"#.to_string(), "4", false, 401),
 	] {
 		let mut req = Request::post(format!("/v1/review-generations/{generation}/reset"))
 			.header(PROTOCOL_VERSION_HEADER, version)

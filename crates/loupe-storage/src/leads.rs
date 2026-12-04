@@ -49,6 +49,20 @@ pub struct Lead {
 	pub created_by_job: Option<i64>,
 	pub created_at: i64,
 	pub closed_at: Option<i64>,
+	pub carry: LeadCarry,
+}
+/// Where a lead was carried from; every member is unset for a lead created in
+/// its own generation.
+// debug-ok: revision and ref owners redact; other members are numeric identifiers.
+#[derive(Debug, Clone)]
+pub struct LeadCarry {
+	pub from_lead: Option<i64>,
+	pub original_created_at: Option<i64>,
+	pub origin_unit_id: Option<i64>,
+	/// The commit of the generation the lead was carried from.
+	pub base_commit_sha: Option<BoundedText<RevisionText, Db>>,
+	/// Source refs as they stand in the generation holding the lead.
+	pub source_refs: Option<crate::source_refs::UnitRefs<Agent>>,
 }
 // debug-ok: submission outcomes contain integer IDs and closed lead states/dispositions.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -248,7 +262,16 @@ fn submit_inner(tx: &Connection, repo: i64, new: &LeadInput<'_>, now: i64) -> Re
 		Err(error) => Err(error.into()),
 	}
 }
-const COLUMNS:&str="lead_id,generation_id,review_unit_id,status,disposition,defer_reason,retry_condition,priority_band,priority_proposal,identity_family,identity_anchor,identity_instance_key,anchored_payload,commit_sha,needs_revalidation,carry_depth,supersedes_lead_id,duplicate_of_lead_id,duplicate_of_finding_id,promoted_finding_id,created_by_job_id,created_at,closed_at,source,anchored_digest,identity_fingerprint";
+const COLUMNS:&str="lead_id,generation_id,review_unit_id,status,disposition,defer_reason,retry_condition,priority_band,priority_proposal,identity_family,identity_anchor,identity_instance_key,anchored_payload,commit_sha,needs_revalidation,carry_depth,supersedes_lead_id,duplicate_of_lead_id,duplicate_of_finding_id,promoted_finding_id,created_by_job_id,created_at,closed_at,source,anchored_digest,identity_fingerprint,carried_from_lead_id,original_created_at,origin_review_unit_id,carry_base_commit_sha,carried_source_refs";
+fn carry(r: &Row<'_>) -> rusqlite::Result<LeadCarry> {
+	Ok(LeadCarry {
+		from_lead: r.get(26)?,
+		original_created_at: r.get(27)?,
+		origin_unit_id: r.get(28)?,
+		base_commit_sha: crate::ingress::optional_revision(r, 29)?,
+		source_refs: crate::ingress::optional_unit_refs(r, 30)?,
+	})
+}
 fn row(r: &Row<'_>) -> rusqlite::Result<Lead> {
 	crate::ingress::require_agent_source(r, 23)?;
 	Ok(Lead {
@@ -277,6 +300,7 @@ fn row(r: &Row<'_>) -> rusqlite::Result<Lead> {
 		created_by_job: r.get(20)?,
 		created_at: r.get(21)?,
 		closed_at: r.get(22)?,
+		carry: carry(r)?,
 	})
 }
 
@@ -291,6 +315,7 @@ pub(crate) fn validate_stored_rows(conn: &Connection) -> Result<()> {
 			for index in [16, 17, 18, 22] {
 				let _: Option<i64> = r.get(index)?;
 			}
+			carry(r)?;
 			evidence_row(r).map_err(|_| crate::review::invalid_scalar(12))?;
 		} else {
 			row(r)?;

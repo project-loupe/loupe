@@ -1305,7 +1305,7 @@ mod tests {
 	#[tokio::test]
 	async fn job_cancel_decodes_minimal_phase_response() {
 		let outcome = cancel_with_response(
-			r#"{"protocol_version":3,"job_id":7,"state":"cancelled","eligible_at":null}"#,
+			r#"{"protocol_version":4,"job_id":7,"state":"cancelled","eligible_at":null}"#,
 		)
 		.await;
 		assert!(
@@ -1324,8 +1324,8 @@ mod tests {
 	async fn job_cancel_keeps_phase_decode_strict() {
 		for body in [
 			r#"{"protocol_version":2,"job_id":7,"state":"cancelled","eligible_at":null}"#,
-			r#"{"protocol_version":3,"job_id":7,"job_id":7,"state":"cancelled","eligible_at":null}"#,
-			r#"{"protocol_version":3,"job_id":7,"state":"cancelled","eligible_at":null,"extra":true}"#,
+			r#"{"protocol_version":4,"job_id":7,"job_id":7,"state":"cancelled","eligible_at":null}"#,
+			r#"{"protocol_version":4,"job_id":7,"state":"cancelled","eligible_at":null,"extra":true}"#,
 		] {
 			assert!(
 				cancel_with_response(body).await.is_err(),

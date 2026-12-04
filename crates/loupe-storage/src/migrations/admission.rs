@@ -17,6 +17,7 @@ const TABLES: &[(&str, Validator)] = &[
 	("review_campaigns", crate::campaigns::validate_stored_rows),
 	("review_generations", crate::generations::validate_stored_rows),
 	("generation_inventory", crate::inventory::validate_stored_rows),
+	("generation_path_changes", crate::inventory::validate_stored_path_changes),
 	("review_units", crate::review_units::validate_stored_rows),
 	("review_unit_results", crate::review_unit_results::validate_stored_rows),
 	("leads", crate::leads::validate_stored_rows),

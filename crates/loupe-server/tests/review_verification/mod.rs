@@ -9,7 +9,7 @@ use super::*;
 mod reporter;
 
 fn body(payload: Value) -> Value {
-	json!({"protocol_version":3,"payload":payload})
+	json!({"protocol_version":4,"payload":payload})
 }
 fn verified() -> Value {
 	let mut evidence = drilldown_terminal::promote()["payload"]["promotion"]["evidence"].clone();
@@ -72,7 +72,7 @@ async fn ready_fixture(f: Fixture) -> (Fixture, i64, i64) {
 		job,
 		token,
 	};
-	post(&f, "pin-target", json!({"protocol_version":3,"commit_sha":SHA})).await;
+	post(&f, "pin-target", json!({"protocol_version":4,"commit_sha":SHA})).await;
 	(f, generation, finding)
 }
 fn scalar(f: &Fixture, sql: &str) -> i64 {
@@ -131,7 +131,7 @@ async fn inconclusive_at_exhaustion_preserves_validating_and_records_only_delaye
 		&f,
 		&format!("UPDATE jobs SET attempts=3,soft_deadline_at=0,submit_by=0 WHERE id={}", f.job),
 	);
-	post(&f, "pin-target", json!({"protocol_version":3,"commit_sha":SHA})).await;
+	post(&f, "pin-target", json!({"protocol_version":4,"commit_sha":SHA})).await;
 	let started = now();
 	let before = scalar(&f, "SELECT COUNT(*) FROM jobs");
 	let (status, reply) =
@@ -643,7 +643,7 @@ async fn terminal_replay_uses_only_finishing_identity_even_after_restart_and_gen
 				Ok(())
 			})
 			.unwrap();
-		post(&f, "pin-target", json!({"protocol_version":3,"commit_sha":SHA})).await;
+		post(&f, "pin-target", json!({"protocol_version":4,"commit_sha":SHA})).await;
 		let first = post(&f, "finalize-verification", input.clone()).await;
 		let attempt = first["receipt"]["summary"]["verification_id"].as_i64().unwrap();
 		let original = common::with_repo(&f.state.db, 1, |scope| {
@@ -722,25 +722,25 @@ async fn strict_transport_is_bounded_noncacheable_and_rejects_unknown_or_encoded
 	for (raw, version, encoding, status) in [
 		(
 			valid.replace("\"version\":1", "\"version\":1,\"version\":1"),
-			"3",
+			"4",
 			"identity",
 			StatusCode::BAD_REQUEST,
 		),
 		(
 			valid.replace("\"payload\":{", "\"finding_id\":1,\"payload\":{"),
-			"3",
+			"4",
 			"identity",
 			StatusCode::BAD_REQUEST,
 		),
 		(
-			valid.replace("\"protocol_version\":3", "\"protocol_version\":2"),
-			"3",
+			valid.replace("\"protocol_version\":4", "\"protocol_version\":3"),
+			"4",
 			"identity",
 			StatusCode::BAD_REQUEST,
 		),
-		(valid.clone(), "2", "identity", StatusCode::BAD_REQUEST),
-		(valid.clone(), "3", "gzip", StatusCode::UNSUPPORTED_MEDIA_TYPE),
-		(" ".repeat(512 * 1024) + &valid, "3", "identity", StatusCode::PAYLOAD_TOO_LARGE),
+		(valid.clone(), "3", "identity", StatusCode::BAD_REQUEST),
+		(valid.clone(), "4", "gzip", StatusCode::UNSUPPORTED_MEDIA_TYPE),
+		(" ".repeat(512 * 1024) + &valid, "4", "identity", StatusCode::PAYLOAD_TOO_LARGE),
 	] {
 		let mut req = Request::post(format!("/v1/jobs/{}/finalize-verification", f.job))
 			.header(PROTOCOL_VERSION_HEADER, version)
@@ -757,7 +757,7 @@ async fn strict_transport_is_bounded_noncacheable_and_rejects_unknown_or_encoded
 		assert!(serde_json::from_slice::<Value>(&bytes).unwrap()["error"].is_object());
 	}
 	let mut req = Request::post(format!("/v1/jobs/{}/finalize-verification", f.job))
-		.header(PROTOCOL_VERSION_HEADER, "3")
+		.header(PROTOCOL_VERSION_HEADER, "4")
 		.header(JOB_CAPABILITY_HEADER, &f.token)
 		.header("content-type", "application/json")
 		.body(Body::from(valid))

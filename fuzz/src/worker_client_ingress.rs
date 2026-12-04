@@ -394,7 +394,7 @@ pub unsafe extern "C" fn worker_client_ingress_run(data: *const u8, len: usize) 
 
 #[cfg(test)]
 pub(crate) mod tests {
-	pub(crate) const PHASE_LEASE: &[u8] = br#"{"kind":"lease","protocol_version":3,"job_id":1,"job_capability":"fixture","repo_id":1,"repo":{"host":"h","owner":"o","repo":"r","clone_url":"c"},"head_branch":null,"lease_expires_at":1,"scanner_config":null,"payload":{"kind":"review_survey","provenance":{"workflow_contract_version":1,"campaign_id":1,"attempt":1,"limits":{"soft_deadline_at":1,"submit_by":1,"hard_deadline_at":2,"token_budget":null,"new_unit_limit":32,"lead_limit":16,"sibling_limit":4}},"context":{"recipe":"bootstrap","target":{"kind":"unresolved"}}}}"#;
+	pub(crate) const PHASE_LEASE: &[u8] = br#"{"kind":"lease","protocol_version":4,"job_id":1,"job_capability":"fixture","repo_id":1,"repo":{"host":"h","owner":"o","repo":"r","clone_url":"c"},"head_branch":null,"lease_expires_at":1,"scanner_config":null,"payload":{"kind":"review_survey","provenance":{"workflow_contract_version":1,"campaign_id":1,"attempt":1,"limits":{"soft_deadline_at":1,"submit_by":1,"hard_deadline_at":2,"token_budget":null,"new_unit_limit":32,"lead_limit":16,"sibling_limit":4}},"context":{"recipe":"bootstrap","target":{"kind":"unresolved"}}}}"#;
 
 	#[test]
 	fn phase_lease_is_exercised_without_a_legacy_schema_claim() {

@@ -129,7 +129,7 @@ fn v7_preserves_all_populated_v6_bytes_and_unknown_raw_identity() {
 		UPDATE verification_attempt_details SET source=CASE verification_id WHEN 11 THEN 'repo' ELSE 'worker' END;").unwrap();
 	let before = Snapshot::take(&conn);
 	apply_pending(&mut conn).unwrap();
-	assert_eq!(markers(&conn), (7, 7));
+	assert_eq!(markers(&conn), (LATEST_SCHEMA_VERSION, LATEST_SCHEMA_VERSION));
 	before.assert_unchanged(&conn);
 	assert!(rows(&conn, "PRAGMA foreign_key_check").is_empty());
 	assert_eq!(rows(&conn, "PRAGMA integrity_check"), vec![vec![Value::Text("ok".into())]]);
@@ -195,7 +195,7 @@ fn v7_refuses_unsupported_source_without_relabeling_or_committing_either_marker(
 	let crate::Error::Migration(failure) = error else { panic!("closed migration failure") };
 	assert_eq!(failure.reason, MigrationReason::Source);
 	assert_eq!(failure.table, Some("finding_review_details"));
-	assert_eq!((failure.source_version, failure.target_version), (Some(6), 7));
+	assert_eq!((failure.source_version, failure.target_version), (Some(6), LATEST_SCHEMA_VERSION));
 	let conn = open(&path);
 	assert_eq!(markers(&conn), (6, 6));
 	assert_eq!(schema(&conn), old_schema);
@@ -220,7 +220,7 @@ fn published_github_app_v4_receives_b4_storage_upgrade() {
 		[], |row| row.get(0),
 	).unwrap();
 	assert!(installed, "B4 storage must be installed after published schema v4");
-	assert_eq!(markers(&conn), (7, 7));
+	assert_eq!(markers(&conn), (LATEST_SCHEMA_VERSION, LATEST_SCHEMA_VERSION));
 	before.assert_unchanged(&conn);
 }
 
@@ -239,7 +239,7 @@ fn b4_refusal_after_v3_rolls_back_every_pending_version_and_retries() {
 	before.assert_unchanged(&conn);
 	conn.execute("UPDATE jobs SET state = 'cancelled' WHERE id = 9", []).unwrap();
 	apply_pending(&mut conn).unwrap();
-	assert_eq!(markers(&conn), (7, 7));
+	assert_eq!(markers(&conn), (LATEST_SCHEMA_VERSION, LATEST_SCHEMA_VERSION));
 }
 
 #[test]
@@ -251,7 +251,11 @@ fn v7_installs_storage_contract_on_fresh_and_older_databases() {
 			apply_migrations(&mut conn, &MIGRATIONS[..initial]).unwrap();
 		}
 		apply_pending(&mut conn).unwrap();
-		assert_eq!(markers(&conn), (7, 7), "storage contract requires schema v7");
+		assert_eq!(
+			markers(&conn),
+			(LATEST_SCHEMA_VERSION, LATEST_SCHEMA_VERSION),
+			"storage contract requires schema v7"
+		);
 		for table in [
 			"generation_manifests",
 			"generation_inventory_units",
@@ -269,7 +273,7 @@ fn v7_installs_storage_contract_on_fresh_and_older_databases() {
 		let before = schema(&conn);
 		conn.pragma_update(None, "user_version", 0).unwrap();
 		apply_pending(&mut conn).unwrap();
-		assert_eq!(markers(&conn), (7, 7));
+		assert_eq!(markers(&conn), (LATEST_SCHEMA_VERSION, LATEST_SCHEMA_VERSION));
 		assert_eq!(schema(&conn), before);
 	}
 }

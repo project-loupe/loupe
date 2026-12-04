@@ -8,9 +8,11 @@ Schema migration opens no campaign and production triggers remain legacy, so
 workers are leased only legacy jobs until the later cutover.
 
 The new server applies pending migrations automatically when opening the
-database. This branch also requires the coordinated
-[protocol-3 rollout](upgrading-protocol-v3.md). Update server, workers, CLI and
-web together; there is no protocol-2/3 mixed-version window.
+database. Schema v7 came with the coordinated
+[protocol-3 rollout](upgrading-protocol-v3.md); the current release requires
+the [protocol-4 rollout](upgrading-protocol-v4.md) and applies
+[schema v8](upgrading-schema-v8.md) in the same startup. Update server, workers, CLI
+and web together; there is no mixed-version window.
 
 ## Offline upgrade
 
@@ -31,10 +33,10 @@ web together; there is no protocol-2/3 mixed-version window.
    keeping a reader open. Allow space and startup time for table copies,
    indexes, admission validation and the journal/WAL.
 4. Start the new server with the existing database and key. Confirm successful
-   startup, schema version 7 and protocol 3 before restarting matching workers
-   and web/CLI clients. Keep production campaign triggers disabled; workers'
-   review advertisements need no change, as without a campaign no review phase
-   is leased.
+   startup, schema version 7 and protocol 3, or the newer versions of the
+   release you deploy, before restarting matching workers and web/CLI clients.
+   Keep production campaign triggers disabled; workers' review advertisements
+   need no change, as without a campaign no review phase is leased.
 5. Inspect existing findings and verification history. Smoke-test queued
    legacy scan and verification work and CLI/web access before resuming
    submissions.
@@ -89,10 +91,11 @@ when possible. Binary-only rollback is not supported.
 
 Do not truncate closure criteria or rewrite a frozen profile to fit a newer
 lease. An authenticated administrator may POST
-`/v1/review-generations/{generation_id}/reset` with the exact protocol-3 header
-and `{"protocol_version":3}`. This discards that generation's rebuildable
-inventory, units, leads and derived scheduling state; back up first if those
-details are needed. It is not an automatic migration or background GC.
+`/v1/review-generations/{generation_id}/reset` with the server's exact protocol
+version in the header and body (`{"protocol_version":4}` for protocol 4). This
+discards that generation's rebuildable inventory, units, leads and derived
+scheduling state; back up first if those details are needed. It is not an
+automatic migration or background GC.
 
 Reset refuses active repository campaigns, nonterminal referencing jobs or
 assignments, and competing active/building generations. Settle that work first;

@@ -25,7 +25,7 @@ struct Fixture {
 }
 
 fn limits_body() -> String {
-	json!({"protocol_version":3,"soft_deadline_at":100,"submit_by":100,"hard_deadline_at":200,
+	json!({"protocol_version":4,"soft_deadline_at":100,"submit_by":100,"hard_deadline_at":200,
 		"remaining_seconds":60,"new_units":{"limit":0,"remaining":0},
 		"leads":{"limit":0,"remaining":0},"siblings":{"limit":0,"remaining":0},
 		"candidate_queries":{"limit":0,"remaining":0},"campaign_jobs_limit":10,
@@ -43,7 +43,7 @@ fn receipt_body(receipt_id: i64, verdict: &str, finding_state: &str) -> String {
 		summary["continuation"] = json!({"state":"blocked","class":"awaiting_proof_infrastructure",
 			"revision":1,"logical_sequence":1,"reason":"awaiting_proof_infrastructure"});
 	}
-	json!({"protocol_version":3,"receipt":{"receipt_id":receipt_id,"job_id":7,"commit_sha":SHA,
+	json!({"protocol_version":4,"receipt":{"receipt_id":receipt_id,"job_id":7,"commit_sha":SHA,
 		"result_digest":DIGEST,"summary":summary}})
 	.to_string()
 }
@@ -342,7 +342,7 @@ async fn every_tool_reaches_its_route_and_the_receipt_is_sealed() {
 			[["GET", "/v1/jobs/7/limits"], ["POST", "/v1/jobs/7/finalize-verification"]]
 		);
 		let body = &seen[1].body;
-		assert_eq!(body["protocol_version"], json!(3));
+		assert_eq!(body["protocol_version"], json!(4));
 		assert_eq!(body["payload"]["verdict"], json!(verdict));
 		assert_eq!(body["payload"]["version"], json!(1));
 		match verdict {

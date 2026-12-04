@@ -10,6 +10,7 @@ use crate::{ownership, Conflict, Entity, Error, Ownership, Result};
 string_enum!(Recipe { Bootstrap => "bootstrap", Incremental => "incremental", Reconciliation => "reconciliation", Corroboration => "corroboration" });
 string_enum!(Trigger { Manual => "manual", Scheduled => "scheduled", CompatScanApi => "compat_scan_api", Reconciliation => "reconciliation", Operator => "operator" });
 string_enum!(State { Active => "active", Finished => "finished", Cancelled => "cancelled" });
+string_enum!(FreshReason { Requested => "requested", Interval => "interval" });
 
 /// Submitted metadata retains its owner. Resolved policy contains only the
 /// fixed numeric scheduler schema, never caller-supplied text or JSON.
@@ -66,6 +67,9 @@ pub struct Campaign {
 	pub terminal_counts: Option<BoundedJson<Payload, Db>>,
 	pub created_at: i64,
 	pub finished_at: Option<i64>,
+	/// Unset for a campaign that is not a fresh review.
+	pub fresh_reason: Option<FreshReason>,
+	pub pending_follow_up: Option<BoundedJson<Payload, Db>>,
 }
 // debug-ok: content members delegate to redacted typed owners; other members are numeric identifiers or closed states.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -146,7 +150,7 @@ impl CampaignCounts {
 	}
 }
 
-const COLUMNS: &str = "campaign_id,repo_id,recipe,trigger,requested_base_sha,target_commit_sha,generation_id,state,terminal_reason,effective_policy,deadline_at,root_campaign_id,continuation_of_campaign_id,coverage_at_finish,terminal_counts,created_at,finished_at";
+const COLUMNS: &str = "campaign_id,repo_id,recipe,trigger,requested_base_sha,target_commit_sha,generation_id,state,terminal_reason,effective_policy,deadline_at,root_campaign_id,continuation_of_campaign_id,coverage_at_finish,terminal_counts,created_at,finished_at,fresh_reason,pending_follow_up";
 fn row(r: &Row<'_>) -> rusqlite::Result<Campaign> {
 	Ok(Campaign {
 		campaign_id: r.get(0)?,
@@ -166,6 +170,8 @@ fn row(r: &Row<'_>) -> rusqlite::Result<Campaign> {
 		terminal_counts: crate::ingress::optional_db_payload(r, 14)?,
 		created_at: r.get(15)?,
 		finished_at: r.get(16)?,
+		fresh_reason: optional(r, 17)?,
+		pending_follow_up: crate::ingress::optional_db_payload(r, 18)?,
 	})
 }
 

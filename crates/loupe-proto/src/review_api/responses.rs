@@ -296,7 +296,7 @@ impl ReviewErrorCode {
 }
 
 /// The phase error envelope:
-/// `{"protocol_version":3,"error":{"code":…,"detail":null[,"current_revision":n]}}`.
+/// `{"protocol_version":4,"error":{"code":…,"detail":null[,"current_revision":n]}}`.
 // debug-ok: closed error code and a numeric revision only.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ReviewErrorResponse {

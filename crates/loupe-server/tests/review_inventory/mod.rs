@@ -6,7 +6,7 @@ use super::*;
 
 const ROUTE: &str = "inventory-dispositions";
 fn payload(key: &str, path: &str, revision: i64, disposition: &str) -> Value {
-	let mut value = json!({"protocol_version":3,"client_inventory_disposition_key":key,"source_path":path,"expected_revision":revision,"disposition":disposition,"mappings":[]});
+	let mut value = json!({"protocol_version":4,"client_inventory_disposition_key":key,"source_path":path,"expected_revision":revision,"disposition":disposition,"mappings":[]});
 	if matches!(disposition, "context" | "excluded") {
 		value["reason"] = json!("reviewed scope decision");
 	}
@@ -237,7 +237,7 @@ async fn encrypted_reopen_replays_receipt_without_reapplying_revision() {
 #[tokio::test]
 async fn exact_raw_source_paths_remain_distinct_and_unrepresentable_entries_host_owned() {
 	let f = fixture();
-	post(&f, "pin-target", json!({"protocol_version":3,"commit_sha":SHA})).await;
+	post(&f, "pin-target", json!({"protocol_version":4,"commit_sha":SHA})).await;
 	let mut entries = vec![
 		"é.rs".as_bytes().to_vec(),
 		"e\u{301}.rs".as_bytes().to_vec(),
@@ -250,8 +250,8 @@ async fn exact_raw_source_paths_remain_distinct_and_unrepresentable_entries_host
 		.map(|raw_path| ManifestEntry { raw_path, git_mode: 0o100644, object_id: [0xaa; 20] })
 		.collect::<Vec<_>>();
 	post(&f, "inventory-batches", chunk(&entries, 0, entries.len())).await;
-	post(&f, "seal-inventory", json!({"protocol_version":3})).await;
-	post(&f, "publish-profile", json!({"protocol_version":3,"profile":{}})).await;
+	post(&f, "seal-inventory", json!({"protocol_version":4})).await;
+	post(&f, "publish-profile", json!({"protocol_version":4,"profile":{}})).await;
 	let nfc = post(&f, ROUTE, payload("nfc", "é.rs", 0, "context")).await;
 	let nfd = post(&f, ROUTE, payload("nfd", "e\u{301}.rs", 0, "excluded")).await;
 	assert_ne!(nfc["inventory_entry_id"], nfd["inventory_entry_id"]);
@@ -274,7 +274,7 @@ async fn authority_denies_wrong_worker_token_phase_deadline_and_unprepared_attem
 	let body = payload("auth", "z.rs", 0, "context");
 	for (peer, token) in [(&f.other_peer, f.token.clone()), (&f.peer, "b".repeat(43))] {
 		let mut req = Request::post(format!("/v1/jobs/{}/{ROUTE}", f.job))
-			.header(PROTOCOL_VERSION_HEADER, "3")
+			.header(PROTOCOL_VERSION_HEADER, "4")
 			.header(JOB_CAPABILITY_HEADER, token)
 			.header("content-type", "application/json")
 			.body(Body::from(body.to_string()))
@@ -316,13 +316,13 @@ async fn transport_checks_actual_bytes_strict_shape_and_no_store() {
 			StatusCode::BAD_REQUEST,
 		),
 		(
-			body.replace("\"protocol_version\":3", "\"protocol_version\":3,\"repo_id\":1"),
+			body.replace("\"protocol_version\":4", "\"protocol_version\":4,\"repo_id\":1"),
 			None,
 			StatusCode::BAD_REQUEST,
 		),
 	] {
 		let mut req = Request::post(format!("/v1/jobs/{}/{ROUTE}", f.job))
-			.header(PROTOCOL_VERSION_HEADER, "3")
+			.header(PROTOCOL_VERSION_HEADER, "4")
 			.header(JOB_CAPABILITY_HEADER, &f.token)
 			.header("content-type", "application/json");
 		if let Some(encoding) = encoding {
@@ -338,7 +338,7 @@ async fn transport_checks_actual_bytes_strict_shape_and_no_store() {
 	}
 	assert_eq!(count(&f), 0);
 	let mut req = Request::post(format!("/v1/jobs/{}/{ROUTE}", f.job))
-		.header(PROTOCOL_VERSION_HEADER, "3")
+		.header(PROTOCOL_VERSION_HEADER, "4")
 		.header(JOB_CAPABILITY_HEADER, &f.token)
 		.header("content-type", "application/json")
 		.body(Body::from(" ".repeat(8192 - body.len()) + &body))
@@ -399,14 +399,14 @@ async fn stream_and_outer_auth_extractor_failures_stay_bounded_without_mutation(
 	prepare(&f).await;
 	let chunks = Chunks(
 		[
-			axum::body::Bytes::from_static(b"{\"protocol_version\":3,\"reason\":\""),
+			axum::body::Bytes::from_static(b"{\"protocol_version\":4,\"reason\":\""),
 			axum::body::Bytes::from("界".repeat(3000)),
 			axum::body::Bytes::from_static(b"\"}"),
 		]
 		.into(),
 	);
 	let mut req = Request::post(format!("/v1/jobs/{}/{ROUTE}", f.job))
-		.header(PROTOCOL_VERSION_HEADER, "3")
+		.header(PROTOCOL_VERSION_HEADER, "4")
 		.header(JOB_CAPABILITY_HEADER, &f.token)
 		.header("content-type", "application/json")
 		.body(Body::new(chunks))
@@ -418,7 +418,7 @@ async fn stream_and_outer_auth_extractor_failures_stay_bounded_without_mutation(
 		("x".repeat(2000), Some(f.peer.clone()), StatusCode::BAD_REQUEST),
 	] {
 		let mut req = Request::post(format!("/v1/jobs/{job}/{ROUTE}"))
-			.header(PROTOCOL_VERSION_HEADER, "3")
+			.header(PROTOCOL_VERSION_HEADER, "4")
 			.header(JOB_CAPABILITY_HEADER, &f.token)
 			.header("content-type", "application/json")
 			.body(Body::empty())

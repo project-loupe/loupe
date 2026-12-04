@@ -180,7 +180,7 @@ fn entry_sizes_match_the_encoded_batch() {
 	assert!(body <= FRAME_BYTES + entries);
 	// The widest possible frame still fits the reserve.
 	let frame = format!(
-		r#"{{"protocol_version":3,"format_version":1,"expected_entry_count":{MAX_ENTRIES},"expected_digest":"{}","start_position":{MAX_ENTRIES},"entries":[]}}"#,
+		r#"{{"protocol_version":4,"format_version":1,"expected_entry_count":{MAX_ENTRIES},"expected_digest":"{}","start_position":{MAX_ENTRIES},"entries":[]}}"#,
 		"f".repeat(64)
 	);
 	assert!(frame.len() as u64 <= FRAME_BYTES, "{}", frame.len());

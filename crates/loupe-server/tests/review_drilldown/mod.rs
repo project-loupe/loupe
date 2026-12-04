@@ -28,7 +28,7 @@ pub(super) async fn request(
 	f: &Fixture, job: i64, route: &str, payload: Value,
 ) -> (StatusCode, Value) {
 	let mut req = Request::post(format!("/v1/jobs/{job}/{route}"))
-		.header(PROTOCOL_VERSION_HEADER, "3")
+		.header(PROTOCOL_VERSION_HEADER, "4")
 		.header(JOB_CAPABILITY_HEADER, &f.token)
 		.header("content-type", "application/json")
 		.body(Body::from(payload.to_string()))
@@ -55,7 +55,7 @@ pub(super) async fn post(f: &Fixture, route: &str, payload: Value) -> Value {
 }
 
 fn body(payload: Value) -> Value {
-	json!({"protocol_version":3,"payload":payload})
+	json!({"protocol_version":4,"payload":payload})
 }
 fn reject() -> Value {
 	body(json!({"version":1,"disposition":"reject","counterargument":{
@@ -68,7 +68,7 @@ async fn ready() -> (Fixture, i64, i64) {
 }
 
 pub(super) async fn ready_fixture(f: Fixture) -> (Fixture, i64, i64) {
-	let pin = post(&f, "pin-target", json!({"protocol_version":3,"commit_sha":SHA})).await;
+	let pin = post(&f, "pin-target", json!({"protocol_version":4,"commit_sha":SHA})).await;
 	let generation = pin["generation"]["generation_id"].as_i64().unwrap();
 	let entries = vec!["a%FF", "cafe\u{301}.rs", "café.rs", "z.rs"]
 		.into_iter()
@@ -79,8 +79,8 @@ pub(super) async fn ready_fixture(f: Fixture) -> (Fixture, i64, i64) {
 		})
 		.collect::<Vec<_>>();
 	post(&f, "inventory-batches", chunk(&entries, 0, entries.len())).await;
-	post(&f, "seal-inventory", json!({"protocol_version":3})).await;
-	post(&f, "publish-profile", json!({"protocol_version":3,"profile":{"scope":"crate"}})).await;
+	post(&f, "seal-inventory", json!({"protocol_version":4})).await;
+	post(&f, "publish-profile", json!({"protocol_version":4,"profile":{"scope":"crate"}})).await;
 	f.offline.external_corruption(|conn| {
 		let policy = ReviewPolicy::default().snapshot_v2().unwrap();
 		conn.execute("UPDATE review_campaigns SET effective_policy=?2,effective_policy_digest=?3 WHERE campaign_id=?1",params![f.campaign,std::str::from_utf8(&policy.canonical_bytes()?).unwrap(),loupe_core::canonical::digest(&policy.canonical_bytes()?).as_slice()])?;
@@ -149,7 +149,7 @@ async fn child(f: &Fixture, generation: i64, producer: i64, anchor: &str) -> (Fi
 		job,
 		token,
 	};
-	post(&f, "pin-target", json!({"protocol_version":3,"commit_sha":SHA})).await;
+	post(&f, "pin-target", json!({"protocol_version":4,"commit_sha":SHA})).await;
 	(f, lead)
 }
 
@@ -443,7 +443,7 @@ async fn hardening_and_dependency_defer_seal_distinct_honest_states() {
 async fn candidates(f: &Fixture) -> Value {
 	let mut req =
 		Request::get(format!("/v1/jobs/{}/lead-candidates?query=allocation&limit=20", f.job))
-			.header(PROTOCOL_VERSION_HEADER, "3")
+			.header(PROTOCOL_VERSION_HEADER, "4")
 			.header(JOB_CAPABILITY_HEADER, &f.token)
 			.body(Body::empty())
 			.unwrap();
@@ -722,7 +722,7 @@ async fn receipt_replay_authenticates_finishing_worker_and_capability_before_dig
 			Ok(())
 		})
 		.unwrap();
-	post(&f, "pin-target", json!({"protocol_version":3,"commit_sha":SHA})).await;
+	post(&f, "pin-target", json!({"protocol_version":4,"commit_sha":SHA})).await;
 	let accepted = post(&f, "finalize-drilldown", reject()).await;
 	let new = f.token.clone();
 	f.token = old;
@@ -748,31 +748,31 @@ async fn strict_transport_rejects_unknown_duplicate_oversized_and_encoded_payloa
 	let cases = [
 		(
 			valid.replace("\"version\":1", "\"version\":1,\"version\":1"),
-			"3",
+			"4",
 			"identity",
 			StatusCode::BAD_REQUEST,
 		),
 		(
 			valid.replace("\"payload\":{", "\"payload\":{\"owner\":1,"),
-			"3",
+			"4",
 			"identity",
 			StatusCode::BAD_REQUEST,
 		),
 		(
 			valid.replace("\"payload\":{", "\"lead_id\":1,\"payload\":{"),
-			"3",
+			"4",
 			"identity",
 			StatusCode::BAD_REQUEST,
 		),
 		(
-			valid.replace("\"protocol_version\":3", "\"protocol_version\":2"),
-			"3",
+			valid.replace("\"protocol_version\":4", "\"protocol_version\":3"),
+			"4",
 			"identity",
 			StatusCode::BAD_REQUEST,
 		),
-		(valid.clone(), "2", "identity", StatusCode::BAD_REQUEST),
-		(valid.clone(), "3", "gzip", StatusCode::UNSUPPORTED_MEDIA_TYPE),
-		(" ".repeat(512 * 1024) + &valid, "3", "identity", StatusCode::PAYLOAD_TOO_LARGE),
+		(valid.clone(), "3", "identity", StatusCode::BAD_REQUEST),
+		(valid.clone(), "4", "gzip", StatusCode::UNSUPPORTED_MEDIA_TYPE),
+		(" ".repeat(512 * 1024) + &valid, "4", "identity", StatusCode::PAYLOAD_TOO_LARGE),
 	];
 	for (body, version, encoding, expected) in cases {
 		let mut req = Request::post(format!("/v1/jobs/{}/finalize-drilldown", f.job))
@@ -791,7 +791,7 @@ async fn strict_transport_rejects_unknown_duplicate_oversized_and_encoded_payloa
 	}
 	assert_eq!(scalar(&f, "SELECT COUNT(*) FROM job_terminal_receipts"), 0);
 	let mut req = Request::post(format!("/v1/jobs/{}/finalize-drilldown", f.job))
-		.header(PROTOCOL_VERSION_HEADER, "3")
+		.header(PROTOCOL_VERSION_HEADER, "4")
 		.header(JOB_CAPABILITY_HEADER, &f.token)
 		.header("content-type", "application/json")
 		.body(Body::from(valid))

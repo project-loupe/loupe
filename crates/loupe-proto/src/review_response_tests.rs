@@ -41,8 +41,8 @@ fn check(decode: &dyn Fn(&str) -> Result<Value, ReviewResponseDecodeError>, vali
 	let mut invalid = vec![
 		raw.replacen("{", "{\"unexpected\":0,", 1),
 		raw.replacen(&format!("\"{key}\":"), &format!("\"{key}\":0,\"{key}\":"), 1),
-		raw.replace("\"protocol_version\":3", "\"protocol_version\":2"),
-		raw.replace(",\"protocol_version\":3", "").replace("\"protocol_version\":3,", ""),
+		raw.replace("\"protocol_version\":4", "\"protocol_version\":3"),
+		raw.replace(",\"protocol_version\":4", "").replace("\"protocol_version\":4,", ""),
 		format!("[{raw}]"),
 		raw[..raw.len() - 1].to_owned(),
 	];
@@ -76,7 +76,7 @@ fn check(decode: &dyn Fn(&str) -> Result<Value, ReviewResponseDecodeError>, vali
 fn metadata_responses_round_trip_and_refuse_noncanonical_forms() {
 	check(
 		&|raw| plain(PhaseLimitsResponseDecoder, raw),
-		json!({"protocol_version":3,"soft_deadline_at":100,"submit_by":100,"hard_deadline_at":200,
+		json!({"protocol_version":4,"soft_deadline_at":100,"submit_by":100,"hard_deadline_at":200,
 			"remaining_seconds":60,"new_units":{"limit":32,"remaining":30},
 			"leads":{"limit":16,"remaining":16},"siblings":{"limit":4,"remaining":4},
 			"candidate_queries":{"limit":8,"remaining":7},"campaign_jobs_limit":10,
@@ -88,39 +88,39 @@ fn metadata_responses_round_trip_and_refuse_noncanonical_forms() {
 	);
 	check(
 		&|raw| plain(ManifestProgressDecoder, raw),
-		json!({"protocol_version":3,"expected_entry_count":2,"expected_digest":DIGEST,
+		json!({"protocol_version":4,"expected_entry_count":2,"expected_digest":DIGEST,
 			"received_entry_count":1,"received_canonical_bytes":80,"sealed":false}),
 	);
 	check(
 		&|raw| plain(PublishedProfileDecoder, raw),
-		json!({"protocol_version":3,"profile_version":1,"profile_digest":DIGEST}),
+		json!({"protocol_version":4,"profile_version":1,"profile_digest":DIGEST}),
 	);
 	check(
 		&|raw| plain(ReviewUnitResponseDecoder, raw),
-		json!({"protocol_version":3,"review_unit_id":5,"assignment_epoch":0,
+		json!({"protocol_version":4,"review_unit_id":5,"assignment_epoch":0,
 			"accepted_priority_band":"normal"}),
 	);
 	check(
 		&|raw| plain(LeadCheckpointResponseDecoder, raw),
-		json!({"protocol_version":3,"lead_id":4,"outcome":"created","observation_id":null,
+		json!({"protocol_version":4,"lead_id":4,"outcome":"created","observation_id":null,
 			"accepted_priority":{"band":"urgent","score":90}}),
 	);
 	check(
 		&|raw| plain(UnitResultCheckpointResponseDecoder, raw),
-		json!({"protocol_version":3,"result_id":9,"review_unit_id":5,"assignment_epoch":0,
+		json!({"protocol_version":4,"result_id":9,"review_unit_id":5,"assignment_epoch":0,
 			"disposition":"no_lead_found"}),
 	);
 	check(
 		&|raw| plain(InventoryDispositionResponseDecoder, raw),
-		json!({"protocol_version":3,"inventory_entry_id":3,"revision":1}),
+		json!({"protocol_version":4,"inventory_entry_id":3,"revision":1}),
 	);
 	check(
 		&|raw| plain(PhaseControlResponseDecoder, raw),
-		json!({"protocol_version":3,"job_id":7,"state":"queued","eligible_at":30}),
+		json!({"protocol_version":4,"job_id":7,"state":"queued","eligible_at":30}),
 	);
 	check(
 		&|raw| plain(SurveyTerminalResponseDecoder, raw),
-		json!({"protocol_version":3,"receipt":{"receipt_id":1,"job_id":7,"commit_sha":SHA,
+		json!({"protocol_version":4,"receipt":{"receipt_id":1,"job_id":7,"commit_sha":SHA,
 			"result_digest":DIGEST,"terminal_reason":"completed","summary":{"version":1,
 			"coverage":"complete","corroboration_satisfied":true,"missing_results":0,
 			"needs_follow_up":0,"unresolved_inventory":0,"follow_up_batches":0,
@@ -131,7 +131,7 @@ fn metadata_responses_round_trip_and_refuse_noncanonical_forms() {
 #[test]
 fn tagged_and_closed_values_accept_only_their_string_spelling() {
 	let limits = |tokens: Value| {
-		let mut value = json!({"protocol_version":3,"soft_deadline_at":1,"submit_by":1,
+		let mut value = json!({"protocol_version":4,"soft_deadline_at":1,"submit_by":1,
 			"hard_deadline_at":2,"remaining_seconds":1,"new_units":{"limit":1,"remaining":1},
 			"leads":{"limit":1,"remaining":1},"siblings":{"limit":1,"remaining":1},
 			"candidate_queries":{"limit":1,"remaining":1},"campaign_jobs_limit":1,
@@ -148,7 +148,7 @@ fn tagged_and_closed_values_accept_only_their_string_spelling() {
 	let control = |state: Value| {
 		plain(
 			PhaseControlResponseDecoder,
-			&json!({"protocol_version":3,"job_id":7,"state":state,"eligible_at":null}).to_string(),
+			&json!({"protocol_version":4,"job_id":7,"state":state,"eligible_at":null}).to_string(),
 		)
 	};
 	assert!(control(json!("failed")).is_ok());
@@ -165,19 +165,19 @@ fn assignment() -> Value {
 #[test]
 fn pin_responses_carry_profile_and_assignments_and_keep_metadata_server() {
 	let decode = |raw: &str| carried(PinTargetResponseDecoder, raw);
-	let ordinary = json!({"outcome":"prepared","protocol_version":3,
+	let ordinary = json!({"outcome":"prepared","protocol_version":4,
 		"generation":{"generation_id":3,"commit_sha":SHA},
 		"profile":{"profile_version":1,"profile_digest":DIGEST,"profile":{"purpose":"test"}},
 		"assignments":[assignment()]});
 	check(&decode, ordinary.clone());
 	check(
 		&decode,
-		json!({"outcome":"prepared","protocol_version":3,
+		json!({"outcome":"prepared","protocol_version":4,
 			"generation":{"generation_id":3,"commit_sha":SHA},"profile":null,"assignments":null}),
 	);
 	check(
 		&decode,
-		json!({"outcome":"deferred","protocol_version":3,
+		json!({"outcome":"deferred","protocol_version":4,
 			"receipt":{"receipt_id":2,"commit_sha":SHA,"reason":"unsupported_recipe"}}),
 	);
 	let response = server_response(ordinary.to_string().as_bytes())
@@ -201,7 +201,7 @@ fn pin_responses_carry_profile_and_assignments_and_keep_metadata_server() {
 		invalid[field] = value;
 		assert!(decode(&invalid.to_string()).is_err(), "{invalid}");
 	}
-	let deferred = json!({"outcome":"deferred","protocol_version":3,
+	let deferred = json!({"outcome":"deferred","protocol_version":4,
 		"receipt":{"receipt_id":2,"commit_sha":SHA,"reason":{"unsupported_recipe":null}}});
 	assert!(decode(&deferred.to_string()).is_err());
 }
@@ -212,10 +212,10 @@ fn candidate_identity_is_carried_and_bounded() {
 	let candidate = json!({"kind":"lead","id":4,"producer_job_id":7,"commit_sha":SHA,
 		"created_at":10,"identity_family":"allocation","identity_anchor":"handler",
 		"identity_instance_key":null});
-	check(&decode, json!({"protocol_version":3,"candidates":[candidate.clone()]}));
-	check(&decode, json!({"protocol_version":3,"candidates":[]}));
+	check(&decode, json!({"protocol_version":4,"candidates":[candidate.clone()]}));
+	check(&decode, json!({"protocol_version":4,"candidates":[]}));
 	let response = server_response(
-		json!({"protocol_version":3,"candidates":[candidate.clone()]}).to_string().as_bytes(),
+		json!({"protocol_version":4,"candidates":[candidate.clone()]}).to_string().as_bytes(),
 	)
 	.validate_carrying(CandidatesResponseDecoder)
 	.unwrap();
@@ -229,10 +229,10 @@ fn candidate_identity_is_carried_and_bounded() {
 	] {
 		let mut invalid = candidate.clone();
 		invalid[field] = value;
-		let raw = json!({"protocol_version":3,"candidates":[invalid]}).to_string();
+		let raw = json!({"protocol_version":4,"candidates":[invalid]}).to_string();
 		assert!(decode(&raw).is_err(), "{raw}");
 	}
-	let many = json!({"protocol_version":3,"candidates":vec![candidate; 21]});
+	let many = json!({"protocol_version":4,"candidates":vec![candidate; 21]});
 	assert!(decode(&many.to_string()).is_err());
 }
 
@@ -248,32 +248,32 @@ fn error_envelope_classifies_known_and_unknown_codes() {
 	// The router's fallback codes for statuses no handler produced.
 	for spelling in ["unauthenticated", "method_not_allowed", "request_failed"] {
 		let raw =
-			format!(r#"{{"protocol_version":3,"error":{{"code":"{spelling}","detail":null}}}}"#);
+			format!(r#"{{"protocol_version":4,"error":{{"code":"{spelling}","detail":null}}}}"#);
 		let code = decode(&raw).unwrap().code;
 		assert_ne!(code, ReviewErrorCode::Other, "{spelling}");
 		assert_eq!(serde_json::to_value(code).unwrap(), spelling);
 	}
-	let other = decode(r#"{"protocol_version":3,"error":{"code":"brand_new","detail":null}}"#);
+	let other = decode(r#"{"protocol_version":4,"error":{"code":"brand_new","detail":null}}"#);
 	assert_eq!(other.unwrap().code, ReviewErrorCode::Other);
 	let long = format!(
-		r#"{{"protocol_version":3,"error":{{"code":"{}","detail":null}}}}"#,
+		r#"{{"protocol_version":4,"error":{{"code":"{}","detail":null}}}}"#,
 		"x".repeat(1000)
 	);
 	assert_eq!(decode(&long).unwrap().code, ReviewErrorCode::Other);
 	let revised =
-		r#"{"protocol_version":3,"error":{"code":"brand_new","detail":null,"current_revision":2}}"#;
+		r#"{"protocol_version":4,"error":{"code":"brand_new","detail":null,"current_revision":2}}"#;
 	assert_eq!(decode(revised).unwrap().current_revision, Some(2));
 	for raw in [
-		r#"{"protocol_version":3,"error":{"code":"denied","detail":"private"}}"#,
-		r#"{"protocol_version":3,"error":{"code":"denied"}}"#,
-		r#"{"protocol_version":3,"error":{"code":1,"detail":null}}"#,
-		r#"{"protocol_version":3,"error":{"code":["denied"],"detail":null}}"#,
-		r#"{"protocol_version":3,"error":{"code":"denied","detail":null,"extra":1}}"#,
-		r#"{"protocol_version":3,"error":{"code":"denied","detail":null},"extra":1}"#,
-		r#"{"protocol_version":3,"error":{"code":"denied","detail":null,"current_revision":1}}"#,
-		r#"{"protocol_version":3,"error":{"code":"inventory_revision_conflict","detail":null}}"#,
-		r#"{"protocol_version":3,"error":["denied",null]}"#,
-		r#"{"protocol_version":2,"error":{"code":"denied","detail":null}}"#,
+		r#"{"protocol_version":4,"error":{"code":"denied","detail":"private"}}"#,
+		r#"{"protocol_version":4,"error":{"code":"denied"}}"#,
+		r#"{"protocol_version":4,"error":{"code":1,"detail":null}}"#,
+		r#"{"protocol_version":4,"error":{"code":["denied"],"detail":null}}"#,
+		r#"{"protocol_version":4,"error":{"code":"denied","detail":null,"extra":1}}"#,
+		r#"{"protocol_version":4,"error":{"code":"denied","detail":null},"extra":1}"#,
+		r#"{"protocol_version":4,"error":{"code":"denied","detail":null,"current_revision":1}}"#,
+		r#"{"protocol_version":4,"error":{"code":"inventory_revision_conflict","detail":null}}"#,
+		r#"{"protocol_version":4,"error":["denied",null]}"#,
+		r#"{"protocol_version":3,"error":{"code":"denied","detail":null}}"#,
 		r#"{"error":{"code":"denied","detail":null}}"#,
 		"denied",
 	] {
@@ -283,7 +283,7 @@ fn error_envelope_classifies_known_and_unknown_codes() {
 }
 
 fn drilldown(summary: Value) -> Value {
-	json!({"protocol_version":3,"receipt":{"receipt_id":2,"job_id":8,"commit_sha":SHA,
+	json!({"protocol_version":4,"receipt":{"receipt_id":2,"job_id":8,"commit_sha":SHA,
 		"result_digest":DIGEST,"summary":summary}})
 }
 
@@ -347,7 +347,7 @@ fn drilldown_receipts_refuse_malformed_summaries_and_metadata() {
 		bad.push(changed);
 	}
 	let mut wrong_protocol = drilldown(summary.clone());
-	wrong_protocol["protocol_version"] = json!(4);
+	wrong_protocol["protocol_version"] = json!(5);
 	bad.push(wrong_protocol);
 	for value in bad {
 		assert!(decode(value.clone()).is_err(), "accepted {value}");
@@ -355,7 +355,7 @@ fn drilldown_receipts_refuse_malformed_summaries_and_metadata() {
 }
 
 fn verification(summary: Value) -> Value {
-	json!({"protocol_version":3,"receipt":{"receipt_id":2,"job_id":8,"commit_sha":SHA,
+	json!({"protocol_version":4,"receipt":{"receipt_id":2,"job_id":8,"commit_sha":SHA,
 		"result_digest":DIGEST,"summary":summary}})
 }
 fn verification_summary(verdict: &str, state: &str) -> Value {
@@ -443,7 +443,7 @@ fn verification_receipts_refuse_malformed_summaries_and_metadata() {
 		bad.push(changed);
 	}
 	let mut wrong_protocol = verification(summary);
-	wrong_protocol["protocol_version"] = json!(4);
+	wrong_protocol["protocol_version"] = json!(5);
 	bad.push(wrong_protocol);
 	for value in bad {
 		assert!(decode(value.clone()).is_err(), "accepted {value}");

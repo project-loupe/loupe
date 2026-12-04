@@ -1,5 +1,8 @@
 # Protocol 3 rollout
 
+This is the historical protocol-3 procedure. For the current release, use the
+[protocol-4 runbook](upgrading-protocol-v4.md).
+
 Protocol 3 adds explicit review-phase lease payloads distinct from legacy
 scan and verification. It requires a coordinated update of loupe-server,
 loupe-worker, loupectl and loupe-web: these clients require an exact protocol

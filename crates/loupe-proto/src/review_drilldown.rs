@@ -149,7 +149,7 @@ mod tests {
 		crate::test_support::worker_request(raw.as_bytes())
 			.validate_carrying(FinalizeDrilldownRequestDecoder)
 	}
-	const VALID: &str = r#"{"protocol_version":3,"payload":{"version":1,"disposition":"reject","counterargument":{"argument":"retained\\nargument","source_refs":[{"path":"é.rs"}]}}}"#;
+	const VALID: &str = r#"{"protocol_version":4,"payload":{"version":1,"disposition":"reject","counterargument":{"argument":"retained\\nargument","source_refs":[{"path":"é.rs"}]}}}"#;
 	#[test]
 	fn actual_worker_span_carries_agent_semantics_and_exact_paths() {
 		let value = decode(VALID).unwrap();
@@ -172,7 +172,7 @@ mod tests {
 	fn outer_and_nested_schema_and_original_byte_cap_are_strict() {
 		for raw in [
 			VALID
-				.replace("\"protocol_version\":3", "\"protocol_version\":3,\"protocol_version\":3"),
+				.replace("\"protocol_version\":4", "\"protocol_version\":4,\"protocol_version\":4"),
 			VALID.replace("\"version\":1", "\"version\":1,\"version\":1"),
 			VALID.replace("\"version\":1", "\"version\":99"),
 			VALID.replace("\"payload\":{", "\"owner\":1,\"payload\":{"),

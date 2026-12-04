@@ -24,6 +24,8 @@
 - Run review drilldowns on workers: a worker with a ready drilldown agent (`[agents] drilldown`, `--drilldown-agent` or `LOUPE_DRILLDOWN_AGENT`, default `auto`, independent of `survey`) investigates leads and advertises `review:drilldown:v1`. Each drilldown pins the generation commit, may record sibling leads, and ends by promoting, rejecting, deduplicating, marking as hardening or deferring its lead through `finalize_drilldown`.
 - Run campaign verifications on workers: a worker advertises `review:verify:v1` and verifies promoted findings with the agent that `[agents] verify` (`--verify-agent` or `LOUPE_VERIFY_AGENT`) selects for legacy verification. The key now selects the agent for both. Each verification pins the generation commit and ends as verified, rejected or inconclusive through `finalize_verification`; without proof execution, `verified` is limited to findings to which end-to-end proof does not apply.
 - Decode worker-side review responses strictly, rejecting malformed or unexpected server replies instead of ignoring them.
+- Raise the HTTP wire protocol to version 4 without changing any request or response shape. Upgrade server, workers, CLI and web together: a version 3 peer is refused (see the [protocol rollout runbook](contrib/upgrading-protocol-v4.md)).
+- Add schema v8 with storage for successor generations, which this release does not use yet: carry provenance on results and leads, impact state on review units, fresh-review settings, and the paths changed between generations. Existing values are preserved; a repository's last fresh review is backfilled from its active generation (see the [offline upgrade runbook](contrib/upgrading-schema-v8.md)).
 
 ## v0.1 — 2026-09-07
 

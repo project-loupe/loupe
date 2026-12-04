@@ -145,7 +145,7 @@ fn fixture() -> Fixture {
 async fn request(f: &Fixture, job: i64, route: &str, payload: Value) -> (StatusCode, Value) {
 	let body = payload.to_string();
 	let mut request = Request::post(format!("/v1/jobs/{job}/{route}"))
-		.header(PROTOCOL_VERSION_HEADER, "3")
+		.header(PROTOCOL_VERSION_HEADER, "4")
 		.header(JOB_CAPABILITY_HEADER, &f.token)
 		.header("content-type", "application/json")
 		.body(Body::from(body))
@@ -203,44 +203,44 @@ fn chunk(all: &[ManifestEntry], start: usize, end: usize) -> Value {
 		digest.update(&[20]);
 		digest.update(&entry.object_id);
 	}
-	json!({"protocol_version":3,"format_version":1,"expected_entry_count":all.len(),
+	json!({"protocol_version":4,"format_version":1,"expected_entry_count":all.len(),
 		"expected_digest":hex(digest.finalize().as_bytes()),"start_position":start,"entries":all[start..end].iter().map(|entry|json!({
 			"raw_path_hex":hex(&entry.raw_path),"git_mode":entry.git_mode,"object_id":hex(&entry.object_id)
 		})).collect::<Vec<_>>()})
 }
 
 async fn prepare(f: &Fixture) -> i64 {
-	let pin = post(f, "pin-target", json!({"protocol_version":3,"commit_sha":SHA})).await;
+	let pin = post(f, "pin-target", json!({"protocol_version":4,"commit_sha":SHA})).await;
 	let entries = entries();
 	post(f, "inventory-batches", chunk(&entries, 0, entries.len())).await;
-	post(f, "seal-inventory", json!({"protocol_version":3})).await;
-	post(f, "publish-profile", json!({"protocol_version":3,"profile":{"scope":"crate"}})).await;
+	post(f, "seal-inventory", json!({"protocol_version":4})).await;
+	post(f, "publish-profile", json!({"protocol_version":4,"profile":{"scope":"crate"}})).await;
 	pin["generation"]["generation_id"].as_i64().unwrap()
 }
 
 #[tokio::test]
 async fn bootstrap_manifest_is_complete_resumable_and_immutable() {
 	let f = fixture();
-	let pin = post(&f, "pin-target", json!({"protocol_version":3,"commit_sha":SHA})).await;
+	let pin = post(&f, "pin-target", json!({"protocol_version":4,"commit_sha":SHA})).await;
 	assert!(pin["profile"].is_null() && pin["assignments"].is_null());
 	let entries = entries();
 	let first = post(&f, "inventory-batches", chunk(&entries, 0, 1)).await;
 	assert_eq!(first["received_entry_count"], 1);
 	assert_eq!(post(&f, "inventory-batches", chunk(&entries, 0, 1)).await, first);
 	assert_eq!(
-		request(&f, f.job, "seal-inventory", json!({"protocol_version":3})).await.0,
+		request(&f, f.job, "seal-inventory", json!({"protocol_version":4})).await.0,
 		StatusCode::CONFLICT
 	);
 	assert_eq!(
-		request(&f, f.job, "publish-profile", json!({"protocol_version":3,"profile":{}})).await.0,
+		request(&f, f.job, "publish-profile", json!({"protocol_version":4,"profile":{}})).await.0,
 		StatusCode::CONFLICT
 	);
 	let last = post(&f, "inventory-batches", chunk(&entries, 1, 3)).await;
 	assert_eq!(last["received_entry_count"], 3);
-	let sealed = post(&f, "seal-inventory", json!({"protocol_version":3})).await;
+	let sealed = post(&f, "seal-inventory", json!({"protocol_version":4})).await;
 	assert_eq!(sealed["sealed"], true);
-	assert_eq!(post(&f, "seal-inventory", json!({"protocol_version":3})).await, sealed);
-	let profile = json!({"protocol_version":3,"profile":{"scope":"crate"}});
+	assert_eq!(post(&f, "seal-inventory", json!({"protocol_version":4})).await, sealed);
+	let profile = json!({"protocol_version":4,"profile":{"scope":"crate"}});
 	let published = post(&f, "publish-profile", profile.clone()).await;
 	assert_eq!(published["profile_version"], 1);
 	assert_eq!(post(&f, "publish-profile", profile).await, published);
@@ -249,7 +249,7 @@ async fn bootstrap_manifest_is_complete_resumable_and_immutable() {
 			&f,
 			f.job,
 			"publish-profile",
-			json!({"protocol_version":3,"profile":{"scope":"other"}})
+			json!({"protocol_version":4,"profile":{"scope":"other"}})
 		)
 		.await
 		.0,
@@ -297,21 +297,21 @@ async fn retries_reconfirm_the_frozen_checkout_before_reusing_progress() {
 		})
 		.unwrap();
 	assert_eq!(
-		request(&f, f.job, "seal-inventory", json!({"protocol_version":3})).await.0,
+		request(&f, f.job, "seal-inventory", json!({"protocol_version":4})).await.0,
 		StatusCode::FORBIDDEN
 	);
 	assert_eq!(
-		request(&f, f.job, "pin-target", json!({"protocol_version":3,"commit_sha":NEXT_SHA}))
+		request(&f, f.job, "pin-target", json!({"protocol_version":4,"commit_sha":NEXT_SHA}))
 			.await
 			.0,
 		StatusCode::CONFLICT
 	);
-	post(&f, "pin-target", json!({"protocol_version":3,"commit_sha":SHA})).await;
-	post(&f, "seal-inventory", json!({"protocol_version":3})).await;
-	post(&f, "publish-profile", json!({"protocol_version":3,"profile":{"scope":"crate"}})).await;
+	post(&f, "pin-target", json!({"protocol_version":4,"commit_sha":SHA})).await;
+	post(&f, "seal-inventory", json!({"protocol_version":4})).await;
+	post(&f, "publish-profile", json!({"protocol_version":4,"profile":{"scope":"crate"}})).await;
 	f.token = old_token;
 	assert_eq!(
-		request(&f, f.job, "pin-target", json!({"protocol_version":3,"commit_sha":SHA})).await.0,
+		request(&f, f.job, "pin-target", json!({"protocol_version":4,"commit_sha":SHA})).await.0,
 		StatusCode::FORBIDDEN
 	);
 }
@@ -380,7 +380,7 @@ async fn post_pin_ordinary_assignment_is_initialized_once_even_when_empty() {
 	let mut f = fixture();
 	let generation = prepare(&f).await;
 	follow_up(&mut f, generation);
-	let pin = post(&f, "pin-target", json!({"protocol_version":3,"commit_sha":SHA})).await;
+	let pin = post(&f, "pin-target", json!({"protocol_version":4,"commit_sha":SHA})).await;
 	assert_eq!(pin["assignments"], json!([]));
 	assert_eq!(pin["profile"]["profile"]["scope"], "crate");
 	f.offline.external_corruption(|conn| {
@@ -389,7 +389,7 @@ async fn post_pin_ordinary_assignment_is_initialized_once_even_when_empty() {
 		Ok(())
 	}).unwrap();
 	assert_eq!(
-		post(&f, "pin-target", json!({"protocol_version":3,"commit_sha":SHA})).await["assignments"],
+		post(&f, "pin-target", json!({"protocol_version":4,"commit_sha":SHA})).await["assignments"],
 		json!([])
 	);
 	assert_eq!(
@@ -397,7 +397,7 @@ async fn post_pin_ordinary_assignment_is_initialized_once_even_when_empty() {
 		StatusCode::FORBIDDEN
 	);
 	assert_eq!(
-		request(&f, f.job, "publish-profile", json!({"protocol_version":3,"profile":{}})).await.0,
+		request(&f, f.job, "publish-profile", json!({"protocol_version":4,"profile":{}})).await.0,
 		StatusCode::FORBIDDEN
 	);
 }
@@ -407,7 +407,7 @@ async fn successor_deferral_is_receipt_only_and_survives_generation_cleanup() {
 	let mut f = fixture();
 	let generation = prepare(&f).await;
 	follow_up(&mut f, generation);
-	let payload = json!({"protocol_version":3,"commit_sha":NEXT_SHA});
+	let payload = json!({"protocol_version":4,"commit_sha":NEXT_SHA});
 	let first = post(&f, "pin-target", payload.clone()).await;
 	assert_eq!(first["outcome"], "deferred");
 	assert_eq!(first["receipt"]["reason"], "unsupported_recipe");
@@ -438,11 +438,11 @@ async fn successor_deferral_is_receipt_only_and_survives_generation_cleanup() {
 		.unwrap();
 	assert_eq!(post(&f, "pin-target", payload.clone()).await, first);
 	assert_eq!(
-		request(&f, f.job, "pin-target", json!({"protocol_version":3,"commit_sha":SHA})).await.0,
+		request(&f, f.job, "pin-target", json!({"protocol_version":4,"commit_sha":SHA})).await.0,
 		StatusCode::CONFLICT
 	);
 	assert_eq!(
-		request(&f, f.job, "seal-inventory", json!({"protocol_version":3})).await.0,
+		request(&f, f.job, "seal-inventory", json!({"protocol_version":4})).await.0,
 		StatusCode::FORBIDDEN
 	);
 	let original = f.peer.clone();
@@ -454,7 +454,7 @@ async fn successor_deferral_is_receipt_only_and_survives_generation_cleanup() {
 #[tokio::test]
 async fn host_routes_require_protocol_and_identical_subject_denials() {
 	let f = fixture();
-	let valid = json!({"protocol_version":3,"commit_sha":SHA});
+	let valid = json!({"protocol_version":4,"commit_sha":SHA});
 	let mut missing = Request::post(format!("/v1/jobs/{}/pin-target", f.job))
 		.header(JOB_CAPABILITY_HEADER, &f.token)
 		.header("content-type", "application/json")
@@ -475,11 +475,11 @@ async fn host_routes_require_protocol_and_identical_subject_denials() {
 		})
 		.unwrap();
 	assert_eq!(request(&f, other, "pin-target", valid).await, unknown);
-	let mut extra = json!({"protocol_version":3,"commit_sha":SHA});
+	let mut extra = json!({"protocol_version":4,"commit_sha":SHA});
 	extra["generation_id"] = json!(1);
 	assert_eq!(request(&f, f.job, "pin-target", extra).await.0, StatusCode::BAD_REQUEST);
 	assert_eq!(
-		request(&f, f.job, "pin-target", json!({"protocol_version":2,"commit_sha":SHA})).await.0,
+		request(&f, f.job, "pin-target", json!({"protocol_version":3,"commit_sha":SHA})).await.0,
 		StatusCode::BAD_REQUEST
 	);
 }
@@ -505,7 +505,7 @@ async fn phase_protocol_errors_consume_and_respect_worker_request_budgets() {
 			request = request.header(PROTOCOL_VERSION_HEADER, version);
 		}
 		let mut request = request
-			.body(Body::from(json!({"protocol_version":3,"commit_sha":SHA}).to_string()))
+			.body(Body::from(json!({"protocol_version":4,"commit_sha":SHA}).to_string()))
 			.unwrap();
 		request.extensions_mut().insert(peer);
 		request
@@ -518,7 +518,7 @@ async fn phase_protocol_errors_consume_and_respect_worker_request_budgets() {
 		);
 	}
 	assert_eq!(
-		request(&f, f.job, "pin-target", json!({"protocol_version":3,"commit_sha":SHA})).await.0,
+		request(&f, f.job, "pin-target", json!({"protocol_version":4,"commit_sha":SHA})).await.0,
 		StatusCode::TOO_MANY_REQUESTS,
 		"both malformed and missing protocol requests must consume request tokens"
 	);
@@ -530,7 +530,7 @@ async fn phase_protocol_errors_consume_and_respect_worker_request_budgets() {
 		);
 	}
 	assert_eq!(
-		response(&f, phase_request(Some("3"), f.other_peer.clone())).await.0,
+		response(&f, phase_request(Some("4"), f.other_peer.clone())).await.0,
 		StatusCode::FORBIDDEN,
 		"a different worker still reaches subject authorization with its own budget"
 	);
@@ -557,10 +557,10 @@ async fn ordinary_pin_returns_exact_epochs_and_does_not_refill_completed_work() 
 		 VALUES(?1,'selected','Selected','Inspect selected work','[]','Check every path',0)",[generation])?;
 		Ok(conn.last_insert_rowid())
 	}).unwrap();
-	let first = post(&f, "pin-target", json!({"protocol_version":3,"commit_sha":SHA})).await;
+	let first = post(&f, "pin-target", json!({"protocol_version":4,"commit_sha":SHA})).await;
 	assert_eq!(first["assignments"][0]["review_unit_id"], unit);
 	assert_eq!(first["assignments"][0]["assignment_epoch"], 1);
-	assert_eq!(post(&f, "pin-target", json!({"protocol_version":3,"commit_sha":SHA})).await, first);
+	assert_eq!(post(&f, "pin-target", json!({"protocol_version":4,"commit_sha":SHA})).await, first);
 	f.offline.external_corruption(|conn| {
 		conn.execute("UPDATE job_assigned_review_units SET completed=1 WHERE job_id=?1", [f.job])?;
 		conn.execute("INSERT INTO review_units(generation_id,client_review_unit_key,title,objective,source_refs,created_at)
@@ -569,7 +569,7 @@ async fn ordinary_pin_returns_exact_epochs_and_does_not_refill_completed_work() 
 		Ok(())
 	}).unwrap();
 	assert_eq!(
-		post(&f, "pin-target", json!({"protocol_version":3,"commit_sha":SHA})).await["assignments"],
+		post(&f, "pin-target", json!({"protocol_version":4,"commit_sha":SHA})).await["assignments"],
 		json!([])
 	);
 }
@@ -580,10 +580,10 @@ async fn host_endpoint_denial_matrix_does_not_reveal_unrelated_jobs() {
 		let mut f = fixture();
 		prepare(&f).await;
 		let payload = match route {
-			"pin-target" => json!({"protocol_version":3,"commit_sha":SHA}),
+			"pin-target" => json!({"protocol_version":4,"commit_sha":SHA}),
 			"inventory-batches" => chunk(&entries(), 0, 3),
-			"publish-profile" => json!({"protocol_version":3,"profile":{"scope":"crate"}}),
-			_ => json!({"protocol_version":3}),
+			"publish-profile" => json!({"protocol_version":4,"profile":{"scope":"crate"}}),
+			_ => json!({"protocol_version":4}),
 		};
 		let missing = request(&f, 99999, route, payload.clone()).await;
 		assert_eq!(missing.0, StatusCode::FORBIDDEN);
@@ -641,14 +641,14 @@ async fn streamed_multibyte_body_is_rejected_before_any_pin_mutation() {
 	let f = fixture();
 	let chunks = Chunks(
 		[
-			axum::body::Bytes::from_static(b"{\"protocol_version\":3,"),
+			axum::body::Bytes::from_static(b"{\"protocol_version\":4,"),
 			axum::body::Bytes::from("🦀".repeat(512)),
 			axum::body::Bytes::from_static(b"}"),
 		]
 		.into(),
 	);
 	let mut req = Request::post(format!("/v1/jobs/{}/pin-target", f.job))
-		.header(PROTOCOL_VERSION_HEADER, "3")
+		.header(PROTOCOL_VERSION_HEADER, "4")
 		.header(JOB_CAPABILITY_HEADER, &f.token)
 		.header("content-type", "application/json")
 		.body(Body::new(chunks))
@@ -686,7 +686,7 @@ async fn ordinary_pin_requires_sealed_manifest_and_published_profile() {
 			})
 			.unwrap();
 		let (status, _) =
-			request(&f, f.job, "pin-target", json!({"protocol_version":3,"commit_sha":SHA})).await;
+			request(&f, f.job, "pin-target", json!({"protocol_version":4,"commit_sha":SHA})).await;
 		if status != StatusCode::FORBIDDEN {
 			accepted.push(mutation);
 		}
@@ -739,7 +739,7 @@ async fn assignment_envelopes_reject_foreign_generation_instead_of_disclosing_it
 		Ok(())
 	}).unwrap();
 	let (status, body) =
-		request(&f, f.job, "pin-target", json!({"protocol_version":3,"commit_sha":SHA})).await;
+		request(&f, f.job, "pin-target", json!({"protocol_version":4,"commit_sha":SHA})).await;
 	assert_eq!(
 		status,
 		StatusCode::CONFLICT,
@@ -764,12 +764,12 @@ async fn middleware_and_extractor_errors_obey_the_phase_error_boundary() {
 	let f = fixture();
 	let mut failures = Vec::new();
 	for (label, version, peer, mutation, expected) in [
-		("wrong_version", "2", true, "", 400),
+		("wrong_version", "3", true, "", 400),
 		("malformed_version", "nope", true, "", 400),
-		("missing_peer", "3", false, "", 401),
-		("revoked_worker", "3", true, "UPDATE workers SET revoked_at=1 WHERE name='host'", 401),
-		("admin_role", "3", true, "UPDATE workers SET kind='admin' WHERE name='host'", 403),
-		("oversized_id", "3", true, "", 400),
+		("missing_peer", "4", false, "", 401),
+		("revoked_worker", "4", true, "UPDATE workers SET revoked_at=1 WHERE name='host'", 401),
+		("admin_role", "4", true, "UPDATE workers SET kind='admin' WHERE name='host'", 403),
+		("oversized_id", "4", true, "", 400),
 	] {
 		f.offline
 			.external_corruption(|conn| {
@@ -786,7 +786,7 @@ async fn middleware_and_extractor_errors_obey_the_phase_error_boundary() {
 			.header(PROTOCOL_VERSION_HEADER, version)
 			.header(JOB_CAPABILITY_HEADER, &f.token)
 			.header("content-type", "application/json")
-			.body(Body::from(json!({"protocol_version":3,"commit_sha":SHA}).to_string()))
+			.body(Body::from(json!({"protocol_version":4,"commit_sha":SHA}).to_string()))
 			.unwrap();
 		if peer {
 			req.extensions_mut().insert(f.peer.clone());

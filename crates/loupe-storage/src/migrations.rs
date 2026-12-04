@@ -14,6 +14,7 @@ mod v3;
 mod v5;
 mod v6;
 mod v7;
+mod v8;
 
 pub use error::{MigrationFailure, MigrationReason, MigrationStage};
 use framework::apply_with_finalizer;
@@ -44,6 +45,8 @@ mod v7_failure_tests;
 mod v7_ownership_tests;
 #[cfg(test)]
 mod v7_tests;
+#[cfg(test)]
+mod v8_tests;
 
 /// One migration step. Versions are dense (1, 2, 3, ...) and applied in
 /// ascending order.
@@ -69,6 +72,7 @@ const MIGRATIONS: &[Migration] = &[
 	Migration::Structural { version: 5, run: v5::run },
 	Migration::Sql { version: 6, sql: v6::SOURCE_METADATA },
 	Migration::Structural { version: 7, run: v7::run },
+	Migration::Sql { version: 8, sql: v8::SUCCESSOR_GENERATIONS },
 ];
 
 /// The highest version this build knows about.

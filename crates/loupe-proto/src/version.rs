@@ -5,7 +5,7 @@ use thiserror::Error;
 ///
 /// Bump this only on a wire-incompatible change; additive fields don't
 /// require it because of `#[serde(default)]` / `skip_serializing_if`.
-pub const PROTOCOL_VERSION: u16 = 3;
+pub const PROTOCOL_VERSION: u16 = 4;
 
 /// Returned by the server (in a 400 body) when a client speaks a version
 /// outside the server's supported window.
@@ -38,10 +38,10 @@ mod tests {
 	use super::*;
 
 	#[test]
-	fn phase_protocol_requires_the_coordinated_version_three_rollout() {
-		assert_eq!(PROTOCOL_VERSION, 3, "phase wire contracts require protocol 3");
-		assert!(check_protocol_version(3, PROTOCOL_VERSION, PROTOCOL_VERSION).is_ok());
-		assert!(check_protocol_version(2, PROTOCOL_VERSION, PROTOCOL_VERSION).is_err());
+	fn phase_protocol_requires_the_coordinated_version_four_rollout() {
+		assert_eq!(PROTOCOL_VERSION, 4, "phase wire contracts require protocol 4");
+		assert!(check_protocol_version(4, PROTOCOL_VERSION, PROTOCOL_VERSION).is_ok());
+		assert!(check_protocol_version(3, PROTOCOL_VERSION, PROTOCOL_VERSION).is_err());
 	}
 
 	#[test]

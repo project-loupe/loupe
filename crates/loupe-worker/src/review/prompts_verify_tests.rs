@@ -38,7 +38,7 @@ fn case(attempt: u32, token_budget: Option<u64>) -> Case {
 	let sha = commit.expose();
 	let mut versioned = evidence();
 	versioned["version"] = json!(1);
-	let body = json!({"kind":"lease","protocol_version":3,"job_id":9,
+	let body = json!({"kind":"lease","protocol_version":4,"job_id":9,
 		"job_capability":"test-capability","repo_id":17,
 		"repo":{"host":"invalid.test","owner":"test","repo":"test","clone_url":"file:///nonexistent"},
 		"head_branch":null,"lease_expires_at":200,"scanner_config":null,
@@ -59,7 +59,7 @@ fn case(attempt: u32, token_budget: Option<u64>) -> Case {
 	};
 	let LeasePayload::ReviewVerify(lease) = env.payload else { panic!("verify lease") };
 	let ReviewVerifyLease { provenance, generation, profile, finding } = *lease;
-	let phase_limits = serde_json::from_value(json!({"protocol_version":3,
+	let phase_limits = serde_json::from_value(json!({"protocol_version":4,
 		"soft_deadline_at":2500,"submit_by":2500,"hard_deadline_at":2800,
 		"remaining_seconds":1800,"new_units":{"limit":0,"remaining":0},
 		"leads":{"limit":0,"remaining":0},"siblings":{"limit":0,"remaining":0},

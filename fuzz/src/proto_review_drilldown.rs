@@ -107,8 +107,8 @@ mod tests {
 	#[test]
 	fn malformed_requests_are_refused() {
 		for raw in [
-			br#"{"protocol_version":3,"payload":{}}"#.as_slice(),
-			br#"{"protocol_version":3,"payload":{"version":1,"disposition":"reject"},"x":1}"#,
+			br#"{"protocol_version":4,"payload":{}}"#.as_slice(),
+			br#"{"protocol_version":4,"payload":{"version":1,"disposition":"reject"},"x":1}"#,
 		] {
 			assert!(decode(raw).is_none());
 			do_test(&[&[0][..], raw].concat());

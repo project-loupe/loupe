@@ -49,7 +49,7 @@ fn case(kind: Kind, attempt: u32, token_budget: Option<u64>) -> Case {
 			"ordinary_recipe":"coverage","assignments":[]})
 		},
 	};
-	let body = json!({"kind":"lease","protocol_version":3,"job_id":9,
+	let body = json!({"kind":"lease","protocol_version":4,"job_id":9,
 		"job_capability":"test-capability","repo_id":17,
 		"repo":{"host":"invalid.test","owner":"test","repo":"test","clone_url":"file:///nonexistent"},
 		"head_branch":null,"lease_expires_at":200,"scanner_config":null,
@@ -72,7 +72,7 @@ fn case(kind: Kind, attempt: u32, token_budget: Option<u64>) -> Case {
 		},
 		_ => panic!("fixture recipe"),
 	};
-	let phase_limits = serde_json::from_value(json!({"protocol_version":3,
+	let phase_limits = serde_json::from_value(json!({"protocol_version":4,
 		"soft_deadline_at":2500,"submit_by":2500,"hard_deadline_at":2800,
 		"remaining_seconds":1800,"new_units":{"limit":32,"remaining":30},
 		"leads":{"limit":16,"remaining":15},"siblings":{"limit":4,"remaining":4},

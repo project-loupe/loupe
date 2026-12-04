@@ -504,10 +504,10 @@ mod tests {
 			serde_json::from_str::<serde_json::Value>(&valid).unwrap()
 		);
 		for invalid in [
-			valid.replace(":3", ":2"),
-			valid.replace(",\"protocol_version\":3", ""),
+			valid.replace(":4", ":3"),
+			valid.replace(",\"protocol_version\":4", ""),
 			valid
-				.replace("\"protocol_version\":3", "\"protocol_version\":3,\"protocol_version\":3"),
+				.replace("\"protocol_version\":4", "\"protocol_version\":4,\"protocol_version\":4"),
 			valid.replace('}', ",\"generation_id\":1}"),
 			valid.replace('}', ",\"worker_id\":1}"),
 			valid.replace('}', ",\"campaign_id\":1}"),
@@ -576,9 +576,9 @@ mod tests {
 		assert!(worker_request(valid.as_bytes()).validate(SealInventoryRequestDecoder).is_ok());
 		for raw in [
 			"{}",
-			r#"{"protocol_version":2}"#,
-			r#"{"protocol_version":3,"sealed":true}"#,
-			r#"{"protocol_version":3,"protocol_version":3}"#,
+			r#"{"protocol_version":3}"#,
+			r#"{"protocol_version":4,"sealed":true}"#,
+			r#"{"protocol_version":4,"protocol_version":4}"#,
 		] {
 			assert!(worker_request(raw.as_bytes()).validate(SealInventoryRequestDecoder).is_err());
 		}
@@ -586,16 +586,16 @@ mod tests {
 
 	#[test]
 	fn profile_carries_original_token_before_bounded_semantic_admission() {
-		let raw = r#"{ "protocol_version":3, "profile":{ "purpose":"e\u0301" } }"#;
+		let raw = r#"{ "protocol_version":4, "profile":{ "purpose":"e\u0301" } }"#;
 		let request = profile(raw).unwrap();
 		let _: &GeneratedProfile<Agent> = &request.profile;
 		assert_eq!(request.profile.expose(), r#"{"purpose":"é"}"#);
 		for invalid in [
-			r#"{"protocol_version":3,"profile":{"purpose":"a","purpose":"b"}}"#.to_owned(),
-			r#"{"protocol_version":3,"profile":{},"profile":{}}"#.to_owned(),
-			r#"{"protocol_version":3,"profile":{},"generation_id":1}"#.to_owned(),
+			r#"{"protocol_version":4,"profile":{"purpose":"a","purpose":"b"}}"#.to_owned(),
+			r#"{"protocol_version":4,"profile":{},"profile":{}}"#.to_owned(),
+			r#"{"protocol_version":4,"profile":{},"generation_id":1}"#.to_owned(),
 			format!(
-				r#"{{"protocol_version":3,"profile":{{"purpose":"{}"}}}}"#,
+				r#"{{"protocol_version":4,"profile":{{"purpose":"{}"}}}}"#,
 				"a".repeat(32 * 1024)
 			),
 		] {
@@ -607,13 +607,13 @@ mod tests {
 	fn request_diagnostics_are_closed_and_content_free() {
 		let sentinel = "private-profile-sentinel";
 		let request =
-			profile(&format!(r#"{{"protocol_version":3,"profile":{{"purpose":"{sentinel}"}}}}"#))
+			profile(&format!(r#"{{"protocol_version":4,"profile":{{"purpose":"{sentinel}"}}}}"#))
 				.unwrap();
 		assert!(!format!("{request:?}").contains(sentinel));
-		let invalid = format!(r#"{{"protocol_version":3,"profile":{{}},"{sentinel}":1}}"#);
+		let invalid = format!(r#"{{"protocol_version":4,"profile":{{}},"{sentinel}":1}}"#);
 		let error = profile(&invalid).unwrap_err();
 		assert!(!format!("{error:?} {error}").contains(sentinel));
-		let invalid = format!(r#"{{"protocol_version":3,"commit_sha":"{sentinel}"}}"#);
+		let invalid = format!(r#"{{"protocol_version":4,"commit_sha":"{sentinel}"}}"#);
 		let error = pin(&invalid).unwrap_err();
 		assert!(!format!("{error:?} {error}").contains(sentinel));
 	}

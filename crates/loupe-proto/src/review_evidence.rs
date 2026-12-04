@@ -220,7 +220,7 @@ mod tests {
 		worker_request(raw.as_bytes()).validate_carrying(UnitResultCheckpointRequestDecoder)
 	}
 	fn lead() -> Value {
-		json!({"protocol_version":3,"client_lead_key":"lead","evidence":{"format":"loupe.lead_evidence","version":1,"identity_family":"auth-bypass","identity_anchor":"handler","review_unit_id":1,"assignment_epoch":0,"hypothesis":"Attacker crosses boundary","source_refs":[{"path":"e\u{301}.rs"}],"next_proof_step":"Trace entry","counterevidence":"No guard found","proof_gaps":"Need proof"}})
+		json!({"protocol_version":4,"client_lead_key":"lead","evidence":{"format":"loupe.lead_evidence","version":1,"identity_family":"auth-bypass","identity_anchor":"handler","review_unit_id":1,"assignment_epoch":0,"hypothesis":"Attacker crosses boundary","source_refs":[{"path":"e\u{301}.rs"}],"next_proof_step":"Trace entry","counterevidence":"No guard found","proof_gaps":"Need proof"}})
 	}
 	#[test]
 	fn mixed_sources_transport_boundary_and_copied_spans_are_explicit() {
@@ -277,7 +277,7 @@ mod tests {
 	#[test]
 	fn request_envelopes_reject_unknown_duplicate_versions_and_invalid_typed_evidence() {
 		let original = lead();
-		for (field, value) in [("protocol_version", json!(2)), ("unexpected", json!(0))] {
+		for (field, value) in [("protocol_version", json!(3)), ("unexpected", json!(0))] {
 			let mut invalid = original.clone();
 			invalid[field] = value;
 			assert!(decode_lead(&invalid.to_string()).is_err());
@@ -295,12 +295,12 @@ mod tests {
 		for raw in [
 			original
 				.to_string()
-				.replace("\"protocol_version\":3", "\"protocol_version\":3,\"protocol_version\":3"),
+				.replace("\"protocol_version\":4", "\"protocol_version\":4,\"protocol_version\":4"),
 			original.to_string().replace("\"version\":1", "\"version\":1,\"version\":1"),
 		] {
 			assert!(decode_lead(&raw).is_err());
 		}
-		let result = json!({"protocol_version":3,"client_result_key":"result","result":{"format":"loupe.unit_result","version":1,"review_unit_id":1,"assignment_epoch":0,"disposition":"no_lead_found","inspected_refs":[{"path":"a.rs"}],"created_lead_ids":[],"counterevidence":"Guard holds","proof_gaps":"None"}});
+		let result = json!({"protocol_version":4,"client_result_key":"result","result":{"format":"loupe.unit_result","version":1,"review_unit_id":1,"assignment_epoch":0,"disposition":"no_lead_found","inspected_refs":[{"path":"a.rs"}],"created_lead_ids":[],"counterevidence":"Guard holds","proof_gaps":"None"}});
 		let valid: UnitResultCheckpointRequest<Worker> =
 			decode_result(&result.to_string()).unwrap();
 		assert!(valid.digest().is_ok());

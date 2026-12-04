@@ -98,10 +98,10 @@ async fn claim(f: &Fixture) -> (i64, JobCapability) {
 
 async fn claim_kind(f: &Fixture, capability: &str, kind: &str) -> (i64, JobCapability) {
 	let mut req = Request::post("/v1/jobs/lease")
-		.header(PROTOCOL_VERSION_HEADER, "3")
+		.header(PROTOCOL_VERSION_HEADER, "4")
 		.header("content-type", "application/json")
 		.body(Body::from(
-			json!({"protocol_version":3,"capabilities":[],
+			json!({"protocol_version":4,"capabilities":[],
 				"review_capabilities":[capability],"wait_seconds":0})
 			.to_string(),
 		))
@@ -161,14 +161,14 @@ async fn phase_client_drives_a_bootstrap_survey_through_the_router() {
 	let limits = client.limits(&job).await.unwrap();
 	assert!(serde_json::to_value(&limits).unwrap().is_object());
 
-	let pin = request(json!({"protocol_version":3,"commit_sha":SHA}));
+	let pin = request(json!({"protocol_version":4,"commit_sha":SHA}));
 	let pin = worker(&pin).validate(PinTargetRequestDecoder).unwrap();
 	assert!(matches!(
 		client.pin_target(&job, &pin).await.unwrap(),
 		PinTargetResponse::Prepared { .. }
 	));
 
-	let batch = request(json!({"protocol_version":3,"format_version":1,
+	let batch = request(json!({"protocol_version":4,"format_version":1,
 		"expected_entry_count":1,"expected_digest":manifest_digest(),"start_position":0,
 		"entries":[{"raw_path_hex":"7a2e7273","git_mode":0o100644,"object_id":SHA}]}));
 	let batch = worker(&batch).validate(InventoryBatchRequestDecoder).unwrap();
@@ -176,11 +176,11 @@ async fn phase_client_drives_a_bootstrap_survey_through_the_router() {
 	assert_eq!((progress.received_entry_count, progress.sealed), (1, false));
 	assert!(client.seal_inventory(&job).await.unwrap().sealed);
 
-	let profile = request(json!({"protocol_version":3,"profile":{"scope":"worker client"}}));
+	let profile = request(json!({"protocol_version":4,"profile":{"scope":"worker client"}}));
 	let profile = worker(&profile).validate_carrying(PublishProfileRequestDecoder).unwrap();
 	client.publish_profile(&job, &profile).await.unwrap();
 
-	let unit = request(json!({"protocol_version":3,"client_review_unit_key":"boundary",
+	let unit = request(json!({"protocol_version":4,"client_review_unit_key":"boundary",
 		"title":"Request boundary","objective":"Trace the boundary","priority_band":"normal",
 		"source_refs":[{"path":"z.rs"}],"depends_on_review_unit_ids":[],
 		"closure_criteria":"Account for callers"}));
@@ -188,7 +188,7 @@ async fn phase_client_drives_a_bootstrap_survey_through_the_router() {
 	let unit = client.review_unit(&job, &unit).await.unwrap();
 	let unit_id = i64::from(unit.review_unit_id);
 
-	let lead = request(json!({"protocol_version":3,"client_lead_key":"allocator","evidence":{
+	let lead = request(json!({"protocol_version":4,"client_lead_key":"allocator","evidence":{
 		"format":"loupe.lead_evidence","version":1,"identity_family":"allocation",
 		"identity_anchor":"allocator","hypothesis":"Length reaches allocation",
 		"source_refs":[{"path":"z.rs"}],"next_proof_step":"Inspect callers",
@@ -198,7 +198,7 @@ async fn phase_client_drives_a_bootstrap_survey_through_the_router() {
 	let lead = client.lead(&job, &lead).await.unwrap();
 	let lead_id = i64::from(lead.lead_id);
 
-	let result = request(json!({"protocol_version":3,"client_result_key":"source","result":{
+	let result = request(json!({"protocol_version":4,"client_result_key":"source","result":{
 		"format":"loupe.unit_result","version":1,"review_unit_id":unit_id,
 		"assignment_epoch":unit.assignment_epoch,"disposition":"lead_created",
 		"inspected_refs":[{"path":"z.rs"}],"created_lead_ids":[lead_id],
@@ -209,7 +209,7 @@ async fn phase_client_drives_a_bootstrap_survey_through_the_router() {
 		unit.review_unit_id
 	);
 
-	let disposition = request(json!({"protocol_version":3,
+	let disposition = request(json!({"protocol_version":4,
 		"client_inventory_disposition_key":"map","source_path":"z.rs","expected_revision":0,
 		"disposition":"mapped","reason":null,
 		"mappings":[{"review_unit_id":unit_id,"assignment_epoch":unit.assignment_epoch}]}));
@@ -225,7 +225,7 @@ async fn phase_client_drives_a_bootstrap_survey_through_the_router() {
 	client.lead_candidates(&job, &query).await.unwrap();
 	client.phase_heartbeat(&job).await.unwrap();
 
-	let terminal = request(json!({"protocol_version":3,"payload":{"version":1,
+	let terminal = request(json!({"protocol_version":4,"payload":{"version":1,
 		"terminal_reason":"completed","security_model_notes":"Public source boundary"}}));
 	let terminal = worker(&terminal).validate_carrying(FinalizeSurveyRequestDecoder).unwrap();
 	let receipt = client.finalize_survey(&job, &terminal).await.unwrap();
@@ -245,7 +245,7 @@ async fn phase_client_reports_failure_and_typed_rejections() {
 		capability: &capability,
 		deadline: SystemTime::now() + Duration::from_secs(60),
 	};
-	let profile = request(json!({"protocol_version":3,"profile":{"scope":"too early"}}));
+	let profile = request(json!({"protocol_version":4,"profile":{"scope":"too early"}}));
 	let profile = worker(&profile).validate_carrying(PublishProfileRequestDecoder).unwrap();
 	let error = client.publish_profile(&job, &profile).await.unwrap_err();
 	assert!(
@@ -253,7 +253,7 @@ async fn phase_client_reports_failure_and_typed_rejections() {
 		"writes before pin are denied: {error}"
 	);
 
-	let failure = request(json!({"protocol_version":3,"outcome":"failed","error":"host gave up"}));
+	let failure = request(json!({"protocol_version":4,"outcome":"failed","error":"host gave up"}));
 	let failure = worker(&failure).validate(PhaseFailureRequestDecoder).unwrap();
 	let control = client.phase_failure(&job, &failure).await.unwrap();
 	assert_eq!(i64::from(control.job_id), job_id);
@@ -261,7 +261,7 @@ async fn phase_client_reports_failure_and_typed_rejections() {
 }
 
 fn lead(key: &str, anchor: &str) -> Vec<u8> {
-	request(json!({"protocol_version":3,"client_lead_key":key,"evidence":{
+	request(json!({"protocol_version":4,"client_lead_key":key,"evidence":{
 		"format":"loupe.lead_evidence","version":1,"identity_family":"allocation",
 		"identity_anchor":anchor,"hypothesis":"Length reaches allocation",
 		"source_refs":[{"path":"z.rs"}],"next_proof_step":"Inspect callers",
@@ -274,22 +274,22 @@ async fn surveyed(f: &Fixture, client: &ServerClient, deadline: SystemTime) {
 	use common::marked::worker_request as worker;
 	let (survey_id, survey_capability) = claim(f).await;
 	let survey = PhaseJob { job_id: survey_id, capability: &survey_capability, deadline };
-	let pin = request(json!({"protocol_version":3,"commit_sha":SHA}));
+	let pin = request(json!({"protocol_version":4,"commit_sha":SHA}));
 	let pin = worker(&pin).validate(PinTargetRequestDecoder).unwrap();
 	client.pin_target(&survey, &pin).await.unwrap();
-	let batch = request(json!({"protocol_version":3,"format_version":1,
+	let batch = request(json!({"protocol_version":4,"format_version":1,
 		"expected_entry_count":1,"expected_digest":manifest_digest(),"start_position":0,
 		"entries":[{"raw_path_hex":"7a2e7273","git_mode":0o100644,"object_id":SHA}]}));
 	let batch = worker(&batch).validate(InventoryBatchRequestDecoder).unwrap();
 	client.inventory_batch(&survey, &batch).await.unwrap();
 	client.seal_inventory(&survey).await.unwrap();
-	let profile = request(json!({"protocol_version":3,"profile":{"scope":"worker client"}}));
+	let profile = request(json!({"protocol_version":4,"profile":{"scope":"worker client"}}));
 	let profile = worker(&profile).validate_carrying(PublishProfileRequestDecoder).unwrap();
 	client.publish_profile(&survey, &profile).await.unwrap();
 	let assigned = lead("allocator", "allocator");
 	let assigned = worker(&assigned).validate_carrying(LeadCheckpointRequestDecoder).unwrap();
 	client.lead(&survey, &assigned).await.unwrap();
-	let terminal = request(json!({"protocol_version":3,"payload":{"version":1,
+	let terminal = request(json!({"protocol_version":4,"payload":{"version":1,
 		"terminal_reason":"completed","security_model_notes":"Public source boundary"}}));
 	let terminal = worker(&terminal).validate_carrying(FinalizeSurveyRequestDecoder).unwrap();
 	client.finalize_survey(&survey, &terminal).await.unwrap();
@@ -305,7 +305,7 @@ async fn phase_client_drives_a_drilldown_through_the_router() {
 
 	let (job_id, capability) = claim_kind(&f, "review:drilldown:v1", "review_drilldown").await;
 	let job = PhaseJob { job_id, capability: &capability, deadline };
-	let pin = request(json!({"protocol_version":3,"commit_sha":SHA}));
+	let pin = request(json!({"protocol_version":4,"commit_sha":SHA}));
 	let pin = worker(&pin).validate(PinTargetRequestDecoder).unwrap();
 	client.pin_target(&job, &pin).await.unwrap();
 	let sibling = lead("sibling", "reallocator");
@@ -314,7 +314,7 @@ async fn phase_client_drives_a_drilldown_through_the_router() {
 	let replay = client.sibling_lead(&job, &sibling).await.unwrap();
 	assert_eq!(replay.lead_id, created.lead_id, "sibling replay is free");
 
-	let finalize = request(json!({"protocol_version":3,"payload":{"version":1,
+	let finalize = request(json!({"protocol_version":4,"payload":{"version":1,
 		"disposition":"reject","counterargument":{"argument":"The bound is checked.",
 		"source_refs":[{"path":"z.rs"}]}}}));
 	let finalize = worker(&finalize).validate_carrying(FinalizeDrilldownRequestDecoder).unwrap();
@@ -324,7 +324,7 @@ async fn phase_client_drives_a_drilldown_through_the_router() {
 	let replay = client.finalize_drilldown(&job, &finalize).await.unwrap();
 	assert_eq!(replay.receipt.receipt_id, receipt.receipt.receipt_id, "exact replay is free");
 
-	let other = request(json!({"protocol_version":3,"payload":{"version":1,
+	let other = request(json!({"protocol_version":4,"payload":{"version":1,
 		"disposition":"hardening","explanation":{"argument":"Defensive only.",
 		"source_refs":[{"path":"z.rs"}]}}}));
 	let other = worker(&other).validate_carrying(FinalizeDrilldownRequestDecoder).unwrap();
@@ -341,13 +341,13 @@ async fn phase_client_finalizes_a_verification_through_the_router() {
 	let client = serve(&f).await;
 	let deadline = SystemTime::now() + Duration::from_secs(60);
 	surveyed(&f, &client, deadline).await;
-	let pin = request(json!({"protocol_version":3,"commit_sha":SHA}));
+	let pin = request(json!({"protocol_version":4,"commit_sha":SHA}));
 	let pin = worker(&pin).validate(PinTargetRequestDecoder).unwrap();
 
 	let (job_id, capability) = claim_kind(&f, "review:drilldown:v1", "review_drilldown").await;
 	let job = PhaseJob { job_id, capability: &capability, deadline };
 	client.pin_target(&job, &pin).await.unwrap();
-	let promote = request(json!({"protocol_version":3,"payload":{"version":1,
+	let promote = request(json!({"protocol_version":4,"payload":{"version":1,
 		"disposition":"promote","promotion":{"version":1,"severity":"high",
 		"title":"Unbounded allocation","description":"Length reaches allocation.",
 		"identity_family":"allocation","identity_anchor":"allocator",
@@ -362,7 +362,7 @@ async fn phase_client_finalizes_a_verification_through_the_router() {
 	let (job_id, capability) = claim_kind(&f, "review:verify:v1", "review_verify").await;
 	let job = PhaseJob { job_id, capability: &capability, deadline };
 	let finalize = |argument: &str| {
-		request(json!({"protocol_version":3,"payload":{"version":1,"verdict":"rejected",
+		request(json!({"protocol_version":4,"payload":{"version":1,"verdict":"rejected",
 			"counterargument":{"argument":argument,"source_refs":[{"path":"z.rs"}]}}}))
 	};
 	let rejected = finalize("The bound is checked.");

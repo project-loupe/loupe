@@ -27,7 +27,7 @@ fn bwrap_available() -> bool {
 }
 
 fn limits_body() -> String {
-	json!({"protocol_version":3,"soft_deadline_at":100,"submit_by":100,"hard_deadline_at":200,
+	json!({"protocol_version":4,"soft_deadline_at":100,"submit_by":100,"hard_deadline_at":200,
 		"remaining_seconds":60,"new_units":{"limit":32,"remaining":29},
 		"leads":{"limit":16,"remaining":15},"siblings":{"limit":4,"remaining":4},
 		"candidate_queries":{"limit":8,"remaining":7},"campaign_jobs_limit":10,
@@ -52,7 +52,7 @@ async fn a_sandboxed_agent_reads_its_job_limits_through_the_survey_catalog() {
 			record.lock().unwrap().push(uri.path().to_owned());
 			(
 				[
-					(loupe_proto::PROTOCOL_VERSION_HEADER, "3"),
+					(loupe_proto::PROTOCOL_VERSION_HEADER, "4"),
 					(axum::http::header::CONTENT_TYPE.as_str(), "application/json"),
 				],
 				limits_body(),

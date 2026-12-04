@@ -20,8 +20,8 @@ use crate::utils::input::ByteSource;
 use crate::utils::test_logger;
 
 const PROTOCOL: u64 = loupe_proto::PROTOCOL_VERSION as u64;
-const FAILURE_SEED: &[u8] = br#"{"protocol_version":3,"outcome":"failed","error":"seed reason"}"#;
-const HEARTBEAT_SEED: &[u8] = br#"{"protocol_version":3}"#;
+const FAILURE_SEED: &[u8] = br#"{"protocol_version":4,"outcome":"failed","error":"seed reason"}"#;
+const HEARTBEAT_SEED: &[u8] = br#"{"protocol_version":4}"#;
 
 fn failure(raw: &[u8]) -> Option<PhaseFailureRequest<Worker>> {
 	review_request(PhaseFailureRequestDecoder, raw).ok()
@@ -122,7 +122,7 @@ mod tests {
 		assert!(failure(FAILURE_SEED).is_some());
 		assert!(heartbeat(HEARTBEAT_SEED).is_some());
 		do_test(&with(0, FAILURE_SEED));
-		do_test(&with(0, br#"{"protocol_version":3,"outcome":"failed","error":null}"#));
+		do_test(&with(0, br#"{"protocol_version":4,"outcome":"failed","error":null}"#));
 		do_test(&with(1, HEARTBEAT_SEED));
 		do_test(&with(2, &[1, 0, 0, 0, 2, 9, 9, 9, 9, 9, 9, 9, 9]));
 		do_test(&with(2, &[1, 0, 0, 0, 0]));
@@ -131,12 +131,12 @@ mod tests {
 	#[test]
 	fn malformed_requests_are_refused() {
 		for raw in [
-			br#"{"protocol_version":3,"outcome":"failed","extra":1}"#.as_slice(),
-			br#"{"protocol_version":2,"outcome":"failed"}"#,
-			br#"{"protocol_version":3,"outcome":"succeeded"}"#,
+			br#"{"protocol_version":4,"outcome":"failed","extra":1}"#.as_slice(),
+			br#"{"protocol_version":3,"outcome":"failed"}"#,
+			br#"{"protocol_version":4,"outcome":"succeeded"}"#,
 		] {
 			assert!(failure(raw).is_none());
 		}
-		assert!(heartbeat(br#"{"protocol_version":3,"x":1}"#).is_none());
+		assert!(heartbeat(br#"{"protocol_version":4,"x":1}"#).is_none());
 	}
 }

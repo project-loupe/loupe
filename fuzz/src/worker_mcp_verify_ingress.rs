@@ -78,7 +78,7 @@ fn evidence(text: &str, pick: u8) -> String {
 fn check_host_values(record: &[u8], request: &[u8]) {
 	let request: Value =
 		serde_json::from_slice(request).unwrap_or_else(|_| panic!("request is not JSON"));
-	assert_eq!(request["protocol_version"], 3);
+	assert_eq!(request["protocol_version"], 4);
 	let payload = &request["payload"];
 	let record: Value =
 		serde_json::from_slice(record).unwrap_or_else(|_| panic!("decoded record is not JSON"));

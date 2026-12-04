@@ -210,7 +210,7 @@ mod tests {
 		known.extend(b"denied");
 		do_test(&known);
 		assert!(
-			free(8, br#"{"protocol_version":3,"error":{"code":"denied","detail":null}}"#).is_some()
+			free(8, br#"{"protocol_version":4,"error":{"code":"denied","detail":null}}"#).is_some()
 		);
 		assert!(free(0, b"{}").is_none());
 	}

@@ -1110,7 +1110,7 @@ mod tests {
 				(
 					[(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION.to_string())],
 					Json(
-						json!({"protocol_version":3,"job_id":1,"state":"queued","eligible_at":null}),
+						json!({"protocol_version":4,"job_id":1,"state":"queued","eligible_at":null}),
 					),
 				)
 			}
@@ -1204,7 +1204,7 @@ mod tests {
 					requests,
 					[(
 						"/v1/jobs/1/complete".to_owned(),
-						json!({"protocol_version":3,"outcome":"failed","error":reason})
+						json!({"protocol_version":4,"outcome":"failed","error":reason})
 					)]
 				);
 			} else {

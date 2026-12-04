@@ -185,7 +185,7 @@ async fn send(
 	let mut builder = Request::builder()
 		.method(if get { "GET" } else { "POST" })
 		.uri(uri)
-		.header(PROTOCOL_VERSION_HEADER, "3")
+		.header(PROTOCOL_VERSION_HEADER, "4")
 		.header("content-type", "application/json");
 	if admin.is_none() {
 		builder = builder.header(JOB_CAPABILITY_HEADER, &f.token);

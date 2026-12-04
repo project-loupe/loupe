@@ -7,6 +7,11 @@ use rusqlite::{params, Connection, OptionalExtension};
 use crate::review::{is_unique, string_enum};
 use crate::{Conflict, Error, Result};
 string_enum!(Operation { SubmitReviewUnit=>"submit_review_unit", SubmitLead=>"submit_lead", SubmitUnitResult=>"submit_unit_result", SubmitObservation=>"submit_observation", StageArtifact=>"stage_proof_artifact", RecordExecution=>"record_execution", ValidateFixPatch=>"validate_fix_patch", SubmitSiblingLead=>"submit_sibling_lead", InitializeSurveyBatch=>"initialize_survey_batch", PublishProfile=>"publish_profile", IssueDuplicateCandidates=>"issue_duplicate_candidates", SubmitInventoryDisposition=>"submit_inventory_disposition" });
+/// Format of the numeric receipts in `job_checkpoints.response`. It is
+/// independent of the wire protocol version, so receipts written before a
+/// protocol upgrade stay readable after it. Rows call it `protocol_version`.
+pub(crate) const STORED_RECEIPT_VERSION: u16 = 3;
+
 /// Stored bytes stay borrowed so a malformed digest cannot be truncated or
 /// padded into an apparently valid replay. Operation identity is checked even
 /// though the client key is also operation-qualified.

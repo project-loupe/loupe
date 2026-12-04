@@ -638,7 +638,7 @@ mod tests {
 	fn sealing_stops_the_heartbeat_but_not_the_agent() {
 		let (cancel, heartbeat) = (CancellationToken::new(), CancellationToken::new());
 		let session = SurveySession::new(parts(cancel.clone())).with_heartbeat(heartbeat.clone());
-		let receipt = serde_json::json!({"protocol_version":3,"receipt":{"receipt_id":11,
+		let receipt = serde_json::json!({"protocol_version":4,"receipt":{"receipt_id":11,
 			"job_id":7,"commit_sha":"a".repeat(40),"result_digest":"b".repeat(64),
 			"terminal_reason":"completed","summary":{"version":1,"coverage":"complete",
 			"corroboration_satisfied":true,"missing_results":0,"needs_follow_up":0,
@@ -663,7 +663,7 @@ mod tests {
 		assert!(session
 			.status_line()
 			.ends_with("sibling leads remaining: unknown; candidate queries remaining: unknown"));
-		let receipt = serde_json::json!({"protocol_version":3,"receipt":{"receipt_id":21,
+		let receipt = serde_json::json!({"protocol_version":4,"receipt":{"receipt_id":21,
 			"job_id":7,"commit_sha":"a".repeat(40),"result_digest":"b".repeat(64),
 			"summary":{"version":1,"lead_id":4,"disposition":"rejected"}}});
 		let receipt = crate::client::fuzz_support::review_response(
@@ -686,7 +686,7 @@ mod tests {
 		assert!(session.receipt().is_none());
 		assert!(session.phase().limits().is_none());
 		let receipt = |receipt_id: i64| {
-			let receipt = serde_json::json!({"protocol_version":3,"receipt":{
+			let receipt = serde_json::json!({"protocol_version":4,"receipt":{
 				"receipt_id":receipt_id,"job_id":7,"commit_sha":"a".repeat(40),
 				"result_digest":"b".repeat(64),"summary":{"version":1,"finding_id":5,
 				"verification_id":9,"verdict":"rejected","finding_state":"dismissed"}}});

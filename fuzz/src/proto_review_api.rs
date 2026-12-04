@@ -31,11 +31,11 @@ use crate::utils::test_logger;
 
 const PROTOCOL: u64 = loupe_proto::PROTOCOL_VERSION as u64;
 const PIN_SEED: &[u8] =
-	br#"{"protocol_version":3,"commit_sha":"0123456789abcdef0123456789abcdef01234567"}"#;
-const BATCH_SEED: &[u8] = br#"{"protocol_version":3,"format_version":1,"expected_entry_count":2,"expected_digest":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc","start_position":0,"entries":[{"raw_path_hex":"61","git_mode":33188,"object_id":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},{"raw_path_hex":"612f62","git_mode":40960,"object_id":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}]}"#;
-const SEAL_SEED: &[u8] = br#"{"protocol_version":3}"#;
+	br#"{"protocol_version":4,"commit_sha":"0123456789abcdef0123456789abcdef01234567"}"#;
+const BATCH_SEED: &[u8] = br#"{"protocol_version":4,"format_version":1,"expected_entry_count":2,"expected_digest":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc","start_position":0,"entries":[{"raw_path_hex":"61","git_mode":33188,"object_id":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},{"raw_path_hex":"612f62","git_mode":40960,"object_id":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}]}"#;
+const SEAL_SEED: &[u8] = br#"{"protocol_version":4}"#;
 const PROFILE_SEED: &[u8] =
-	br#"{"protocol_version":3,"profile":{"purpose":"seed","areas":[{"name":"parser"}]}}"#;
+	br#"{"protocol_version":4,"profile":{"purpose":"seed","areas":[{"name":"parser"}]}}"#;
 
 fn pin(raw: &[u8]) -> Option<PinTargetRequest<Worker>> {
 	review_request(PinTargetRequestDecoder, raw).ok()
@@ -264,7 +264,7 @@ mod tests {
 			batch_seed.replace("\"format_version\":1", "\"format_version\":2").as_bytes()
 		)
 		.is_none());
-		assert!(pin(br#"{"protocol_version":3,"commit_sha":"ABC"}"#).is_none());
-		assert!(profile(br#"{"protocol_version":3,"profile":{"a":1,"a":2}}"#).is_none());
+		assert!(pin(br#"{"protocol_version":4,"commit_sha":"ABC"}"#).is_none());
+		assert!(profile(br#"{"protocol_version":4,"profile":{"a":1,"a":2}}"#).is_none());
 	}
 }

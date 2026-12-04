@@ -455,7 +455,7 @@ mod tests {
 			(StatusCode::UNSUPPORTED_MEDIA_TYPE, format!("Expected request with Content-Type: application/json {SENTINEL}")),
 			(StatusCode::BAD_REQUEST, "unsupported X-Loupe-Protocol 65536".to_owned()),
 			(StatusCode::BAD_REQUEST, "unsupported X-Loupe-Protocol 065535".to_owned()),
-			(StatusCode::BAD_REQUEST, "unsupported protocol_version +3".to_owned()),
+			(StatusCode::BAD_REQUEST, "unsupported protocol_version +4".to_owned()),
 			(StatusCode::BAD_REQUEST, format!("unsupported protocol_version 65535{SENTINEL}")),
 			(StatusCode::BAD_REQUEST, SENTINEL.repeat(1000)),
 			(StatusCode::FORBIDDEN, "Failed to parse the request body as JSON: invalid syntax".to_owned()),
@@ -515,7 +515,7 @@ mod tests {
    (StatusCode::UNPROCESSABLE_ENTITY,format!("Failed to deserialize the JSON body into the target type: unknown variant {SENTINEL}")),
    (StatusCode::BAD_REQUEST,"unsupported X-Loupe-Protocol 65536".to_owned()),
    (StatusCode::BAD_REQUEST,"unsupported X-Loupe-Protocol 065535".to_owned()),
-   (StatusCode::BAD_REQUEST,"unsupported protocol_version +3".to_owned()),
+   (StatusCode::BAD_REQUEST,"unsupported protocol_version +4".to_owned()),
    (StatusCode::BAD_REQUEST,format!("unsupported protocol_version 65535{SENTINEL}")),
    (StatusCode::BAD_REQUEST,format!("invalid heartbeat body: {}",SENTINEL.repeat(1000))),
    (StatusCode::FORBIDDEN,"invalid heartbeat body: missing field".to_owned()),
@@ -548,7 +548,7 @@ mod tests {
 
 	fn headers() -> HeaderMap {
 		let mut headers = HeaderMap::new();
-		headers.insert(PROTOCOL_VERSION_HEADER, "3".parse().unwrap());
+		headers.insert(PROTOCOL_VERSION_HEADER, "4".parse().unwrap());
 		headers.insert(header::CONTENT_TYPE, "application/json".parse().unwrap());
 		headers
 	}
@@ -556,12 +556,12 @@ mod tests {
 	#[tokio::test]
 	async fn limits_count_actual_bytes_without_a_content_length() {
 		let headers = headers();
-		let raw = " ".repeat(2048) + r#"{"protocol_version":3}"#;
+		let raw = " ".repeat(2048) + r#"{"protocol_version":4}"#;
 		let err =
 			body(&headers, crate::test_support::worker_body(raw.as_bytes()), 2048).err().unwrap();
 		assert_eq!(err.status, StatusCode::PAYLOAD_TOO_LARGE);
 		let captured =
-			body(&headers, crate::test_support::worker_body(br#"{"protocol_version":3}"#), 2048)
+			body(&headers, crate::test_support::worker_body(br#"{"protocol_version":4}"#), 2048)
 				.ok()
 				.unwrap();
 		assert!(captured.0.as_bytes().validate(SealInventoryRequestDecoder).is_ok());
@@ -572,10 +572,10 @@ mod tests {
 		let mut headers = headers();
 		headers.remove(PROTOCOL_VERSION_HEADER);
 		assert!(require_version(&headers).is_err());
-		headers.insert(PROTOCOL_VERSION_HEADER, "3".parse().unwrap());
-		headers.append(PROTOCOL_VERSION_HEADER, "3".parse().unwrap());
+		headers.insert(PROTOCOL_VERSION_HEADER, "4".parse().unwrap());
+		headers.append(PROTOCOL_VERSION_HEADER, "4".parse().unwrap());
 		assert!(require_version(&headers).is_err());
-		headers.insert(PROTOCOL_VERSION_HEADER, "3".parse().unwrap());
+		headers.insert(PROTOCOL_VERSION_HEADER, "4".parse().unwrap());
 		headers.insert(header::CONTENT_ENCODING, "gzip".parse().unwrap());
 		assert_eq!(
 			body(&headers, crate::test_support::worker_body(b""), 2048).err().unwrap().status,

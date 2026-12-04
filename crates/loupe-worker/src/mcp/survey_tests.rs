@@ -82,7 +82,7 @@ impl FakePhase {
 					body: serde_json::from_slice(&body).unwrap_or(Value::Null),
 				});
 				let response = format!(
-					"HTTP/1.1 {status} X\r\nX-Loupe-Protocol: 3\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{reply}",
+					"HTTP/1.1 {status} X\r\nX-Loupe-Protocol: 4\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{reply}",
 					reply.len()
 				);
 				let _ = stream.write_all(response.as_bytes()).await;
@@ -111,14 +111,14 @@ impl FakePhase {
 pub(super) fn error_body(code: &str, current_revision: Option<i64>) -> String {
 	match current_revision {
 		Some(revision) => format!(
-			r#"{{"protocol_version":3,"error":{{"code":"{code}","detail":null,"current_revision":{revision}}}}}"#
+			r#"{{"protocol_version":4,"error":{{"code":"{code}","detail":null,"current_revision":{revision}}}}}"#
 		),
-		None => format!(r#"{{"protocol_version":3,"error":{{"code":"{code}","detail":null}}}}"#),
+		None => format!(r#"{{"protocol_version":4,"error":{{"code":"{code}","detail":null}}}}"#),
 	}
 }
 
 fn limits_body(units: u32, leads: u32) -> String {
-	json!({"protocol_version":3,"soft_deadline_at":100,"submit_by":100,"hard_deadline_at":200,
+	json!({"protocol_version":4,"soft_deadline_at":100,"submit_by":100,"hard_deadline_at":200,
 		"remaining_seconds":60,"new_units":{"limit":32,"remaining":units},
 		"leads":{"limit":16,"remaining":leads},"siblings":{"limit":4,"remaining":4},
 		"candidate_queries":{"limit":8,"remaining":7},"campaign_jobs_limit":10,
@@ -130,7 +130,7 @@ fn limits_body(units: u32, leads: u32) -> String {
 }
 
 fn finalize_body() -> String {
-	json!({"protocol_version":3,"receipt":{"receipt_id":11,"job_id":7,"commit_sha":SHA,
+	json!({"protocol_version":4,"receipt":{"receipt_id":11,"job_id":7,"commit_sha":SHA,
 		"result_digest":DIGEST,"terminal_reason":"completed","summary":{"version":1,
 		"coverage":"complete","corroboration_satisfied":true,"missing_results":0,
 		"needs_follow_up":0,"unresolved_inventory":0,"follow_up_batches":0,
@@ -294,12 +294,12 @@ async fn bootstrap_writes_are_denied_until_the_profile_is_published() {
 	fixture.server.reply(
 		"/publish-profile",
 		200,
-		format!(r#"{{"protocol_version":3,"profile_version":1,"profile_digest":"{DIGEST}"}}"#),
+		format!(r#"{{"protocol_version":4,"profile_version":1,"profile_digest":"{DIGEST}"}}"#),
 	);
 	fixture.server.reply(
 		"/review-units",
 		200,
-		json!({"protocol_version":3,"review_unit_id":5,
+		json!({"protocol_version":4,"review_unit_id":5,
 		"assignment_epoch":0,"accepted_priority_band":"high"})
 		.to_string(),
 	);
@@ -390,7 +390,7 @@ async fn ordinary_results_need_a_known_unit_and_carry_its_epoch() {
 	fixture.server.reply(
 		"/review-unit-results",
 		200,
-		json!({"protocol_version":3,"result_id":9,
+		json!({"protocol_version":4,"result_id":9,
 		"review_unit_id":5,"assignment_epoch":2,"disposition":"no_lead_found"})
 		.to_string(),
 	);
@@ -426,7 +426,7 @@ async fn inventory_revisions_follow_responses_and_conflicts() {
 	fixture.server.reply(
 		"/inventory-dispositions",
 		200,
-		r#"{"protocol_version":3,"inventory_entry_id":3,"revision":3}"#,
+		r#"{"protocol_version":4,"inventory_entry_id":3,"revision":3}"#,
 	);
 	fixture.server.reply(
 		"/inventory-dispositions",
@@ -436,7 +436,7 @@ async fn inventory_revisions_follow_responses_and_conflicts() {
 	fixture.server.reply(
 		"/inventory-dispositions",
 		200,
-		r#"{"protocol_version":3,"inventory_entry_id":3,"revision":8}"#,
+		r#"{"protocol_version":4,"inventory_entry_id":3,"revision":8}"#,
 	);
 	let responses = run(
 		fixture.context,
@@ -502,7 +502,7 @@ async fn soft_stop_closes_new_inquiry_but_not_leads() {
 	fixture.server.reply(
 		"/leads",
 		200,
-		json!({"protocol_version":3,"lead_id":4,"outcome":"created",
+		json!({"protocol_version":4,"lead_id":4,"outcome":"created",
 		"observation_id":null,"accepted_priority":{"band":"urgent","score":90}})
 		.to_string(),
 	);
@@ -529,7 +529,7 @@ async fn candidates_are_framed_with_the_job_tool_boundary() {
 	fixture.server.reply(
 		"/lead-candidates",
 		200,
-		json!({"protocol_version":3,"candidates":[{
+		json!({"protocol_version":4,"candidates":[{
 		"kind":"lead","id":4,"producer_job_id":3,"commit_sha":SHA,"created_at":10,
 		"identity_family":"memory-safety","identity_anchor":"parse","identity_instance_key":null}]})
 		.to_string(),
@@ -612,7 +612,7 @@ async fn an_unrecoverable_revision_conflict_says_to_leave_the_entry() {
 async fn capacity_counts_new_leads_once_and_follows_quota_refusals() {
 	let fixture = fixture(SurveyRecipe::Ordinary, Duration::ZERO).await;
 	fixture.server.reply("/limits", 200, limits_body(30, 12));
-	let created = json!({"protocol_version":3,"lead_id":4,"outcome":"created",
+	let created = json!({"protocol_version":4,"lead_id":4,"outcome":"created",
 		"observation_id":null,"accepted_priority":{"band":"urgent","score":90}})
 	.to_string();
 	fixture.server.reply("/leads", 200, created.clone());
