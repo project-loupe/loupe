@@ -99,6 +99,7 @@ pub fn prepared_report(
 		reporting: destination,
 		verification_enabled: false,
 		require_approval: Some(false),
+		fresh_review_interval_seconds: None,
 	};
 	let registry::ReportingWrite::Done(repo) =
 		registry::register_repository(&db, &operator, &new, pat.as_ref(), 0)

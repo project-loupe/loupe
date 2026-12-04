@@ -31,7 +31,11 @@ use crate::{campaigns, jobs, unit_holds, Conflict, Entity, Error, Result};
 
 mod delivery;
 pub(crate) mod validation;
-pub use delivery::{DeliverySnapshot, PhaseDelivery, PhaseSubject};
+pub(crate) use delivery::impact_paths_after;
+pub use delivery::{
+	DeliverySnapshot, ImpactPath, ImpactSubject, ImpactUnit, PhaseDelivery, PhaseSubject,
+	IMPACT_PATHS,
+};
 pub use quarantine::Reason as Incompatibility;
 
 #[cfg(test)]
@@ -45,13 +49,21 @@ pub enum RecipeDecision {
 	Bootstrap,
 	Coverage,
 	Incremental,
+	/// Preparation of a successor generation: no batch, no readiness.
+	PrepareSuccessor,
+	/// Classification of a carried successor's touched units.
+	Impact,
 	Drilldown,
 	Verify,
 }
 impl RecipeDecision {
 	pub fn phase(self) -> Phase {
 		match self {
-			Self::Bootstrap | Self::Coverage | Self::Incremental => Phase::Survey,
+			Self::Bootstrap
+			| Self::Coverage
+			| Self::Incremental
+			| Self::PrepareSuccessor
+			| Self::Impact => Phase::Survey,
 			Self::Drilldown => Phase::Drilldown,
 			Self::Verify => Phase::Verify,
 		}
@@ -347,7 +359,7 @@ pub(crate) fn materialize<S: Source>(
 				}
 				(Some(batch.producer_job_id), Some(batch.producer_job_id), None, None)
 			},
-			CandidateKind::OrdinarySurvey => {
+			CandidateKind::OrdinarySurvey | CandidateKind::ImpactSurvey => {
 				let parent=tx.query_row("SELECT id FROM jobs WHERE repo_id=?1 AND campaign_id=?2 AND generation_id=?3 AND kind='survey' AND state='succeeded' ORDER BY id DESC LIMIT 1",params![candidate.repo_id,campaign_id,candidate.generation_id],|r|r.get(0)).optional()?;
 				(parent, None, None, None)
 			},
@@ -365,7 +377,11 @@ pub(crate) fn materialize<S: Source>(
 				continuation,
 				lead,
 				finding,
-				survey_recipe: "coverage",
+				survey_recipe: if candidate.source == CandidateKind::ImpactSurvey {
+					scheduler::SurveyRecipe::Impact
+				} else {
+					scheduler::SurveyRecipe::Coverage
+				},
 			},
 			req.now,
 		)?
@@ -418,7 +434,7 @@ pub(crate) fn materialize<S: Source>(
 			.map(|a| a.unit_id)
 			.collect();
 		},
-		CandidateKind::OrdinarySurvey => {
+		CandidateKind::OrdinarySurvey | CandidateKind::ImpactSurvey => {
 			review_intents::job_context(tx, candidate.repo_id, job_id)?;
 			let batch = scheduler::initialize_ordinary_batch(tx, job_id, req.now)?;
 			assigned_units = batch.units;
@@ -470,8 +486,12 @@ fn validate_parent(tx: &Connection, intent: &review_intents::Intent, kind: &JobK
 	let parent = get_job(tx, intent.repo_id, intent.originating_job_id)?;
 	if parent.repo_id != intent.repo_id
 		|| parent.campaign_id != Some(intent.originating_campaign_id)
-		|| parent.generation_id != intent.generation_id
-	{
+		|| !match intent.subject {
+			Subject::Lead(_) => parent.generation_id == intent.generation_id,
+			Subject::Finding(_) => {
+				review_intents::same_or_ancestor(tx, parent.generation_id, intent.generation_id)?
+			},
+		} {
 		return Err(conflict());
 	}
 	let valid = if intent.kind == IntentKind::LogicalContinuation {

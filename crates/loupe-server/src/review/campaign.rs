@@ -2,7 +2,7 @@
 use loupe_provenance::Source;
 pub use loupe_storage::campaign_workflow::{
 	activate_generation, cancel, pin, replenish, Finish, KindHint, Maintenance, OpenCampaign,
-	Opened, RequestedRef, TickReport,
+	Opened, RequestedRef, TickReport, UnreadableFollowUp,
 };
 use loupe_storage::scope::RepoScope;
 use loupe_storage::{Conflict, Db, Error, Result};
@@ -12,8 +12,14 @@ use super::policy::ReviewPolicy;
 pub fn open<S: Source>(
 	scope: &RepoScope<'_>, new: &OpenCampaign<'_, S>, policy: &ReviewPolicy, now: i64,
 ) -> Result<Opened> {
-	let policy = policy.snapshot_v2().map_err(|_| Error::Conflict(Conflict::CampaignPolicy))?;
-	loupe_storage::campaign_workflow::open(scope, new, &policy, now)
+	let snapshot = policy.snapshot_v2().map_err(|_| Error::Conflict(Conflict::CampaignPolicy))?;
+	loupe_storage::campaign_workflow::open_with(
+		scope,
+		new,
+		&snapshot,
+		policy.fresh_review_interval_seconds,
+		now,
+	)
 }
 
 pub fn try_finish(scope: &RepoScope<'_>, campaign_id: i64, now: i64) -> Result<Option<Finish>> {
@@ -34,6 +40,15 @@ pub fn tick(db: &Db, now: i64, maintenance: &mut Maintenance) -> Result<TickRepo
 	)?;
 	if report.failed != 0 {
 		tracing::warn!(failed = report.failed, "campaign transactions rolled back");
+	}
+	for &(campaign_id, reason) in &report.unreadable_follow_ups {
+		if maintenance.first_unreadable(campaign_id, reason) {
+			tracing::warn!(
+				campaign_id,
+				reason = reason.as_str(),
+				"follow-up note cannot be honoured"
+			);
+		}
 	}
 	if report.budget_exhausted != 0 {
 		tracing::info!(
@@ -67,6 +82,7 @@ mod tests {
 					reporting: loupe_core::ReportingDestination::Manual,
 					verification_enabled: false,
 					require_approval: None,
+					fresh_review_interval_seconds: None,
 				},
 				None,
 				0,

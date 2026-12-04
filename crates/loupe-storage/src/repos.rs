@@ -153,6 +153,8 @@ pub struct NewRepo<S: Source> {
 	/// `None` lets the server default decide; `Some(_)` pins the per-repo
 	/// override on insert.
 	pub require_approval: Option<bool>,
+	/// Positive; `None` inherits the server default.
+	pub fresh_review_interval_seconds: Option<i64>,
 }
 
 impl<S: Source> Clone for NewRepo<S> {
@@ -168,6 +170,7 @@ impl<S: Source> Clone for NewRepo<S> {
 			reporting: self.reporting.clone(),
 			verification_enabled: self.verification_enabled,
 			require_approval: self.require_approval,
+			fresh_review_interval_seconds: self.fresh_review_interval_seconds,
 		}
 	}
 }
@@ -184,8 +187,9 @@ pub(crate) fn insert<S: Source>(
 	conn.execute(
 		"INSERT INTO registered_repos
 		   (clone_url, host, owner, repo, default_branch, scan_interval_seconds,
-		    scanner_config, reporting, verification_enabled, require_approval, created_at)
-		 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+		    scanner_config, reporting, verification_enabled, require_approval, created_at,
+		    fresh_review_interval_seconds)
+		 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
 		params![
 			new.clone_url.expose(),
 			new.host.expose(),
@@ -198,6 +202,7 @@ pub(crate) fn insert<S: Source>(
 			new.verification_enabled as i64,
 			new.require_approval.map(|b| b as i64),
 			now,
+			new.fresh_review_interval_seconds,
 		],
 	)?;
 	Ok(conn.last_insert_rowid())
@@ -286,6 +291,8 @@ pub struct RepoUpdate {
 	pub scan_interval_seconds: Option<i64>,
 	pub verification_enabled: Option<bool>,
 	pub require_approval: Option<Option<bool>>,
+	/// Outer `None` leaves it alone; inner `None` inherits the server default.
+	pub fresh_review_interval_seconds: Option<Option<i64>>,
 }
 
 pub(crate) fn update_raw(
@@ -295,6 +302,7 @@ pub(crate) fn update_raw(
 		&& patch.scan_interval_seconds.is_none()
 		&& patch.verification_enabled.is_none()
 		&& patch.require_approval.is_none()
+		&& patch.fresh_review_interval_seconds.is_none()
 	{
 		return Ok(get_raw(conn, id)?.is_some());
 	}
@@ -324,6 +332,14 @@ pub(crate) fn update_raw(
 				binds.push((b as i64).into());
 			},
 		}
+	}
+	match patch.fresh_review_interval_seconds {
+		None => {},
+		Some(None) => sets.push("fresh_review_interval_seconds = NULL"),
+		Some(Some(secs)) => {
+			sets.push("fresh_review_interval_seconds = ?");
+			binds.push(secs.into());
+		},
 	}
 	binds.push(id.into());
 	let sql = format!("UPDATE registered_repos SET {} WHERE id = ?", sets.join(", "),);
@@ -421,6 +437,7 @@ mod tests {
 			},
 			verification_enabled: false,
 			require_approval: None,
+			fresh_review_interval_seconds: None,
 		}
 	}
 
@@ -512,6 +529,7 @@ mod tests {
 			},
 			verification_enabled: false,
 			require_approval: None,
+			fresh_review_interval_seconds: None,
 		};
 		// Repo B: scanned at t=1000, interval=60. Due at t=1060.
 		let b = NewRepo {
@@ -584,6 +602,7 @@ mod tests {
 						scan_interval_seconds: Some(7200),
 						verification_enabled: Some(true),
 						require_approval: Some(Some(true)),
+						fresh_review_interval_seconds: None,
 					},
 					456,
 				)?)

@@ -24,10 +24,15 @@
 mod record;
 mod pending_follow_up;
 mod scanner;
-pub use pending_follow_up::{FollowUpTrigger, PendingFollowUp, ReviewIntent};
+pub use pending_follow_up::{
+	FollowUpNote, FollowUpRef, FollowUpRequest, FollowUpTrigger, PendingFollowUp, ReviewIntent,
+};
 pub use scanner::ScannerDocument;
 pub mod canonical;
+pub mod carry_plan;
 pub mod closed_string;
+pub mod impact_paths;
+pub mod inventory_diff;
 pub mod inventory_manifest;
 pub mod json_objects;
 pub mod review_candidates;

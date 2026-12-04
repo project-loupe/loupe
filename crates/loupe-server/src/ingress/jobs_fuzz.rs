@@ -93,9 +93,9 @@ macro_rules! review_decoders {
 }
 use loupe_proto::review_api::{self as api, ReviewApiDecodeError as ApiError};
 use loupe_proto::{
-	review_drilldown as drilldown, review_evidence as evidence, review_inventory as inventory,
-	review_lifecycle as lifecycle, review_terminal as terminal, review_units as units,
-	review_verification as verification,
+	review_drilldown as drilldown, review_evidence as evidence, review_impact as impact,
+	review_inventory as inventory, review_lifecycle as lifecycle, review_terminal as terminal,
+	review_units as units, review_verification as verification,
 };
 review_decoders!(validate:
 	api::PinTargetRequestDecoder => api::PinTargetRequest<Worker>, ApiError;
@@ -114,6 +114,10 @@ review_decoders!(validate_carrying:
 		evidence::LeadCheckpointRequest<Worker>, loupe_core::review_payload::Error;
 	evidence::UnitResultCheckpointRequestDecoder =>
 		evidence::UnitResultCheckpointRequest<Worker>, loupe_core::review_payload::Error;
+	impact::ClassifyReviewUnitRequestDecoder =>
+		impact::ClassifyReviewUnitRequest<Worker>, loupe_core::review_payload::Error;
+	impact::ReopenCarriedReviewUnitRequestDecoder =>
+		impact::ReopenCarriedReviewUnitRequest<Worker>, loupe_core::review_payload::Error;
 	terminal::FinalizeSurveyRequestDecoder =>
 		terminal::FinalizeSurveyRequest<Agent>, terminal::InvalidTerminal;
 	drilldown::FinalizeDrilldownRequestDecoder =>

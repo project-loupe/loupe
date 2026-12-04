@@ -14,11 +14,15 @@ pub(crate) enum SurveyTool {
 	Disposition,
 	Candidates,
 	Finalize,
+	Classify,
+	ListCarried,
+	Reopen,
+	ChangedPaths,
 }
 
 impl SurveyTool {
 	#[cfg(any(test, kani))]
-	pub(crate) const ALL: [Self; 8] = [
+	pub(crate) const ALL: [Self; 12] = [
 		Self::JobLimits,
 		Self::PublishProfile,
 		Self::ProposeUnit,
@@ -27,7 +31,22 @@ impl SurveyTool {
 		Self::Disposition,
 		Self::Candidates,
 		Self::Finalize,
+		Self::Classify,
+		Self::ListCarried,
+		Self::Reopen,
+		Self::ChangedPaths,
 	];
+
+	/// Tools only an impact survey has.
+	pub(crate) const fn impact_only(self) -> bool {
+		matches!(self, Self::Classify | Self::ListCarried | Self::Reopen | Self::ChangedPaths)
+	}
+
+	/// Tools an impact survey does not have: it records neither leads nor
+	/// results, and its profile is the predecessor's.
+	pub(crate) const fn outside_impact(self) -> bool {
+		matches!(self, Self::PublishProfile | Self::Lead | Self::UnitResult)
+	}
 
 	/// Tools whose writes or answers depend on a published profile.
 	pub(crate) const fn needs_profile(self) -> bool {
@@ -42,8 +61,10 @@ impl SurveyTool {
 	}
 
 	/// Tools that open new inquiry, closed once `submit_by` has passed.
+	/// Reopening a carried unit, and the listing that finds one, widen the
+	/// review as a new unit does.
 	pub(crate) const fn opens_inquiry(self) -> bool {
-		matches!(self, Self::ProposeUnit | Self::Candidates)
+		matches!(self, Self::ProposeUnit | Self::Candidates | Self::ListCarried | Self::Reopen)
 	}
 }
 
@@ -69,6 +90,8 @@ impl DrilldownTool {
 pub enum RecipeClass {
 	Bootstrap,
 	Ordinary,
+	/// Classifies the touched units of a successor.
+	Impact,
 }
 
 // debug-ok: closed denial reasons only.
@@ -87,6 +110,9 @@ pub(crate) enum Denial {
 	AlreadyPublished,
 	ProfileFirst,
 	SoftStop,
+	ImpactOnly,
+	NotImpact,
+	ImpactSoftStop,
 	DrilldownSealed,
 	SiblingSoftStop,
 }
@@ -99,6 +125,9 @@ impl Denial {
 			Self::AlreadyPublished => ALREADY_PUBLISHED,
 			Self::ProfileFirst => PROFILE_FIRST,
 			Self::SoftStop => SOFT_STOP,
+			Self::ImpactOnly => IMPACT_ONLY,
+			Self::NotImpact => NOT_IMPACT,
+			Self::ImpactSoftStop => IMPACT_SOFT_STOP,
 			Self::DrilldownSealed => DRILLDOWN_SEALED,
 			Self::SiblingSoftStop => SIBLING_SOFT_STOP,
 		}
@@ -115,6 +144,22 @@ pub(crate) const PROFILE_FIRST: &str =
 	"publish the repository profile with publish_profile before this call";
 pub(crate) const SOFT_STOP: &str =
 	"soft stop reached: submit_by has passed, so no new review units or candidate queries; record remaining leads, results and dispositions, then call finalize_survey";
+pub(crate) const IMPACT_ONLY: &str =
+	"this tool is only available to an impact survey of a successor generation";
+pub(crate) const NOT_IMPACT: &str =
+	"an impact survey records no leads, review unit results or profile; classify each assigned unit with classify_review_unit, then call finalize_survey";
+pub(crate) const IMPACT_SOFT_STOP: &str =
+	"soft stop reached: submit_by has passed, so no new review units, candidate queries, carried-unit listings or reopenings; classify the remaining assigned units, record dispositions, then call finalize_survey";
+
+impl Denial {
+	/// The soft-stop refusal of `recipe`'s catalog.
+	pub(crate) const fn soft_stop(recipe: RecipeClass) -> Self {
+		match recipe {
+			RecipeClass::Impact => Self::ImpactSoftStop,
+			RecipeClass::Bootstrap | RecipeClass::Ordinary => Self::SoftStop,
+		}
+	}
+}
 
 pub(crate) const DRILLDOWN_SEALED: &str =
 	"the drilldown is already finalized; only get_job_limits and an identical finalize_drilldown replay are accepted; end the session";
@@ -149,15 +194,24 @@ pub(crate) fn admit(
 			_ => Admission::Deny(Denial::Sealed),
 		};
 	}
+	if tool.impact_only() && recipe != RecipeClass::Impact {
+		return Admission::Deny(Denial::ImpactOnly);
+	}
+	if recipe == RecipeClass::Impact && tool.outside_impact() && tool != SurveyTool::PublishProfile
+	{
+		return Admission::Deny(Denial::NotImpact);
+	}
 	if tool == SurveyTool::PublishProfile {
 		return match (recipe, profile_published) {
-			(RecipeClass::Ordinary, _) => Admission::Deny(Denial::NotBootstrap),
+			(RecipeClass::Ordinary | RecipeClass::Impact, _) => {
+				Admission::Deny(Denial::NotBootstrap)
+			},
 			(RecipeClass::Bootstrap, true) => Admission::Deny(Denial::AlreadyPublished),
 			(RecipeClass::Bootstrap, false) => Admission::Allow,
 		};
 	}
 	if past_submit_by && tool.opens_inquiry() {
-		return Admission::Deny(Denial::SoftStop);
+		return Admission::Deny(Denial::soft_stop(recipe));
 	}
 	if recipe == RecipeClass::Bootstrap && !profile_published && tool.needs_profile() {
 		return Admission::Deny(Denial::ProfileFirst);
@@ -242,6 +296,75 @@ mod tests {
 				assert!(allowed(tool, recipe, true, true), "{tool:?}");
 			}
 		}
+	}
+
+	const RECIPES: [RecipeClass; 3] =
+		[RecipeClass::Bootstrap, RecipeClass::Ordinary, RecipeClass::Impact];
+
+	#[test]
+	fn impact_tools_are_impact_only() {
+		for tool in [Classify, ListCarried, Reopen, ChangedPaths] {
+			for recipe in [RecipeClass::Bootstrap, RecipeClass::Ordinary] {
+				for published in [false, true] {
+					assert_eq!(
+						admit(tool, recipe, published, false, false),
+						Admission::Deny(Denial::ImpactOnly),
+						"{tool:?} {recipe:?}"
+					);
+				}
+			}
+			assert!(allowed(tool, RecipeClass::Impact, true, false), "{tool:?}");
+		}
+	}
+
+	#[test]
+	fn an_impact_survey_records_no_leads_results_or_profile() {
+		assert_eq!(
+			admit(PublishProfile, RecipeClass::Impact, true, false, false),
+			Admission::Deny(Denial::NotBootstrap)
+		);
+		for tool in [Lead, UnitResult] {
+			for late in [false, true] {
+				assert_eq!(
+					admit(tool, RecipeClass::Impact, true, late, false),
+					Admission::Deny(Denial::NotImpact),
+					"{tool:?}"
+				);
+			}
+		}
+		for tool in [JobLimits, ProposeUnit, Disposition, Candidates, Finalize] {
+			assert!(allowed(tool, RecipeClass::Impact, true, false), "{tool:?}");
+		}
+	}
+
+	#[test]
+	fn impact_soft_stop_closes_inquiry_and_keeps_classification_open() {
+		for tool in [ProposeUnit, Candidates, ListCarried, Reopen] {
+			assert_eq!(
+				admit(tool, RecipeClass::Impact, true, true, false),
+				Admission::Deny(Denial::ImpactSoftStop),
+				"{tool:?}"
+			);
+		}
+		for tool in [JobLimits, Classify, ChangedPaths, Disposition, Finalize] {
+			assert!(allowed(tool, RecipeClass::Impact, true, true), "{tool:?}");
+		}
+		for recipe in RECIPES {
+			for tool in SurveyTool::ALL {
+				if admit(tool, recipe, true, true, false) == Admission::Deny(Denial::SoftStop)
+					|| admit(tool, recipe, true, true, false)
+						== Admission::Deny(Denial::ImpactSoftStop)
+				{
+					assert_eq!(
+						admit(tool, recipe, true, true, false),
+						Admission::Deny(Denial::soft_stop(recipe))
+					);
+				}
+			}
+		}
+		let text = Denial::ImpactSoftStop.text();
+		assert!(text.contains("finalize_survey") && !text.contains("leads"));
+		assert!(Denial::NotImpact.text().contains("classify_review_unit"));
 	}
 
 	#[test]

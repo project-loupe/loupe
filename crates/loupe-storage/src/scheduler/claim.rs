@@ -4,7 +4,7 @@ use loupe_core::JobKind;
 use loupe_provenance::Source;
 use rusqlite::{named_params, params, Connection, OptionalExtension, Transaction};
 
-use super::{invalid, CampaignPolicy, ClaimPolicy};
+use super::{invalid, CampaignPolicy, ClaimPolicy, SurveyRecipe};
 use crate::jobs::{self, JobRow, JOB_COLUMNS, LEGACY_RUNTIME_KINDS};
 use crate::{campaigns, checkpoints, review_units, Entity, Error, Result};
 
@@ -225,11 +225,18 @@ pub(crate) fn initialize_ordinary_batch(
 		|row| row.get(0),
 	)?;
 	let mut resumed = batch_exists;
-	if !batch_exists && !is_bootstrap(&job) {
+	let recipe = job_recipe(&job);
+	if !batch_exists && !recipe.is_some_and(SurveyRecipe::hosts_preparation) {
 		// Even an empty batch is recorded. A retry cannot select newly added work.
+		// An impact survey classifies touched units, up to 32 per job.
+		let (needs_work, limit) = if recipe == Some(SurveyRecipe::Impact) {
+			(review_units::UNIT_NEEDS_IMPACT, 32)
+		} else {
+			(review_units::UNIT_NEEDS_WORK.as_str(), survey_units_per_job)
+		};
 		resumed = checkpoints::initialize_survey_batch(tx, job.repo_id, job.id, now, |tx| {
-			let units = tx.prepare(&format!("SELECT u.review_unit_id,u.assignment_epoch FROM review_units u JOIN review_generations g ON g.generation_id=u.generation_id WHERE u.generation_id=?1 AND {} ORDER BY CASE u.priority_band WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 WHEN 'normal' THEN 2 ELSE 3 END,u.created_at,u.review_unit_id LIMIT ?2",*review_units::UNIT_NEEDS_WORK))?
-				.query_map(params![generation,survey_units_per_job],|r|Ok(review_units::Assignment{unit_id:r.get(0)?,expected_epoch:r.get(1)?}))?.collect::<rusqlite::Result<Vec<_>>>()?;
+			let units = tx.prepare(&format!("SELECT u.review_unit_id,u.assignment_epoch FROM review_units u JOIN review_generations g ON g.generation_id=u.generation_id WHERE u.generation_id=?1 AND {needs_work} ORDER BY CASE u.priority_band WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 WHEN 'normal' THEN 2 ELSE 3 END,u.created_at,u.review_unit_id LIMIT ?2"))?
+				.query_map(params![generation,limit],|r|Ok(review_units::Assignment{unit_id:r.get(0)?,expected_epoch:r.get(1)?}))?.collect::<rusqlite::Result<Vec<_>>>()?;
 			review_units::assign_selected(tx, job.repo_id, job.id, &units)?;
 			Ok(())
 		})?;
@@ -239,9 +246,8 @@ pub(crate) fn initialize_ordinary_batch(
 	Ok(BatchInitialization { units, resumed })
 }
 
-fn is_bootstrap(job: &JobRow) -> bool {
-	job.recipe
-		.as_ref()
-		.and_then(|recipe| serde_json::from_str::<serde_json::Value>(recipe.expose()).ok())
-		.is_some_and(|value| value["recipe"] == "bootstrap")
+fn job_recipe(job: &JobRow) -> Option<SurveyRecipe> {
+	let raw = job.recipe.as_ref()?;
+	let value = serde_json::from_str::<serde_json::Value>(raw.expose()).ok()?;
+	SurveyRecipe::parse(value["recipe"].as_str()?)
 }

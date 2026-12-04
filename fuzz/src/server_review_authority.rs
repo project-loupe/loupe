@@ -2,16 +2,18 @@
 //! recipes" section and SPEC-02 §2. The oracle is a table of the permitted
 //! rows; every context that matches no row must be denied.
 use loupe_server::fuzz_support::{
-	review_recipe_supported, Access, CampaignRecipe, GenerationFacts, GenerationState, RecipeKind,
-	SupportFacts,
+	review_recipe_supported, Access, CampaignRecipe, CarryBasis, GenerationFacts, GenerationState,
+	RecipeKind, SupportFacts,
 };
 
 use crate::utils::test_logger;
 
-const RECIPES: [RecipeKind; 7] = [
+const RECIPES: [RecipeKind; 9] = [
 	RecipeKind::Bootstrap,
 	RecipeKind::Coverage,
 	RecipeKind::Incremental,
+	RecipeKind::PrepareSuccessor,
+	RecipeKind::Impact,
 	RecipeKind::Reconciliation,
 	RecipeKind::Corroboration,
 	RecipeKind::Drilldown,
@@ -25,6 +27,16 @@ const CAMPAIGNS: [CampaignRecipe; 4] = [
 ];
 const STATES: [GenerationState; 3] =
 	[GenerationState::Building, GenerationState::Active, GenerationState::Retired];
+const BASES: [Option<CarryBasis>; 8] = [
+	None,
+	Some(CarryBasis::Carried),
+	Some(CarryBasis::FreshRequested),
+	Some(CarryBasis::FreshInterval),
+	Some(CarryBasis::FreshAncestry),
+	Some(CarryBasis::FreshManifest),
+	Some(CarryBasis::FreshSecurityModel),
+	Some(CarryBasis::FreshLimit),
+];
 const ACCESSES: [Access; 4] =
 	[Access::LeaseControl, Access::Checkout, Access::PreparedHost, Access::Domain];
 
@@ -37,6 +49,12 @@ enum Gen {
 	Active,
 	/// Same-commit predecessor-free building generation (initial bootstrap).
 	InitialBuilding,
+	/// Same-commit building successor whose basis is not decided yet.
+	UndecidedSuccessor,
+	/// Same-commit building successor sealed on a fresh basis.
+	FreshSuccessor,
+	/// Same-commit active successor that was carried.
+	CarriedActive,
 }
 
 struct Row {
@@ -101,6 +119,26 @@ const TABLE: &[Row] = &[
 		generation: Gen::InitialBuilding,
 		unpinned_checkout_only: false,
 	},
+	// B8a: a successor is prepared until its basis is decided, then a fresh
+	// one continues as its bootstrap, with children as for a bootstrap.
+	Row {
+		recipes: &[RecipeKind::PrepareSuccessor],
+		campaigns: &[CampaignRecipe::Incremental],
+		generation: Gen::UndecidedSuccessor,
+		unpinned_checkout_only: false,
+	},
+	Row {
+		recipes: &[RecipeKind::Bootstrap, RecipeKind::Drilldown, RecipeKind::Verify],
+		campaigns: &[CampaignRecipe::Incremental],
+		generation: Gen::FreshSuccessor,
+		unpinned_checkout_only: false,
+	},
+	Row {
+		recipes: &[RecipeKind::Impact],
+		campaigns: &[CampaignRecipe::Incremental],
+		generation: Gen::CarriedActive,
+		unpinned_checkout_only: false,
+	},
 ];
 
 fn row_matches(row: &Row, recipe: RecipeKind, facts: &SupportFacts) -> bool {
@@ -109,6 +147,24 @@ fn row_matches(row: &Row, recipe: RecipeKind, facts: &SupportFacts) -> bool {
 		(Gen::Active, Some(g)) => g.commits_equal && g.state == GenerationState::Active,
 		(Gen::InitialBuilding, Some(g)) => {
 			g.commits_equal && g.state == GenerationState::Building && !g.predecessor_present
+		},
+		(Gen::UndecidedSuccessor, Some(g)) => {
+			g.commits_equal
+				&& g.state == GenerationState::Building
+				&& g.predecessor_present
+				&& g.basis.is_none()
+		},
+		(Gen::CarriedActive, Some(g)) => {
+			g.commits_equal
+				&& g.state == GenerationState::Active
+				&& g.predecessor_present
+				&& g.basis == Some(CarryBasis::Carried)
+		},
+		(Gen::FreshSuccessor, Some(g)) => {
+			g.commits_equal
+				&& g.state == GenerationState::Building
+				&& g.predecessor_present
+				&& g.basis.is_some_and(|basis| basis != CarryBasis::Carried)
 		},
 		_ => false,
 	};
@@ -126,12 +182,13 @@ fn pick<T: Copy>(items: &[T], byte: u8) -> T {
 }
 
 pub fn do_test(data: &[u8]) {
-	for chunk in data.as_chunks::<5>().0 {
+	for chunk in data.as_chunks::<6>().0 {
 		let recipe = pick(&RECIPES, chunk[0]);
 		let generation = (chunk[2] & 1 == 1).then(|| GenerationFacts {
 			state: pick(&STATES, chunk[3]),
 			predecessor_present: chunk[2] & 2 != 0,
 			commits_equal: chunk[2] & 4 != 0,
+			basis: pick(&BASES, chunk[5]),
 		});
 		let facts = SupportFacts {
 			campaign: pick(&CAMPAIGNS, chunk[1]),

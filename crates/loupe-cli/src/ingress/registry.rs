@@ -73,6 +73,10 @@ struct RawRepo<'a> {
 	created_at: i64,
 	#[serde(default, borrow)]
 	reporting: Option<&'a RawValue>,
+	#[serde(default)]
+	fresh_review_interval_seconds: Option<i64>,
+	#[serde(default)]
+	last_fresh_review_at: Option<i64>,
 }
 #[derive(Deserialize)]
 struct RawRepos<'a> {
@@ -112,6 +116,8 @@ impl Validate<&[u8], Server> for ListRepos {
 						.reporting
 						.map(|t| reporting::reporting_summary(&mark, t, 3))
 						.transpose()?,
+					fresh_review_interval_seconds: r.fresh_review_interval_seconds,
+					last_fresh_review_at: r.last_fresh_review_at,
 				})
 			})
 			.collect::<Result<_>>()?;

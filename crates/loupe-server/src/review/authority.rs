@@ -19,6 +19,8 @@ enum SurveyRecipe {
 	Bootstrap,
 	Coverage,
 	Incremental,
+	PrepareSuccessor,
+	Impact,
 	Reconciliation,
 	Corroboration,
 }
@@ -57,8 +59,12 @@ impl Recipe {
 			Self::Verify { .. } => Phase::Verify,
 		}
 	}
+	/// Host preparation of a generation's inventory and profile.
 	fn bootstrap(&self) -> bool {
-		matches!(self, Self::Survey { recipe: SurveyRecipe::Bootstrap, .. })
+		matches!(
+			self,
+			Self::Survey { recipe: SurveyRecipe::Bootstrap | SurveyRecipe::PrepareSuccessor, .. }
+		)
 	}
 	fn kind(&self) -> support::RecipeKind {
 		use support::RecipeKind as K;
@@ -66,6 +72,8 @@ impl Recipe {
 			Self::Survey { recipe: SurveyRecipe::Bootstrap, .. } => K::Bootstrap,
 			Self::Survey { recipe: SurveyRecipe::Coverage, .. } => K::Coverage,
 			Self::Survey { recipe: SurveyRecipe::Incremental, .. } => K::Incremental,
+			Self::Survey { recipe: SurveyRecipe::PrepareSuccessor, .. } => K::PrepareSuccessor,
+			Self::Survey { recipe: SurveyRecipe::Impact, .. } => K::Impact,
 			Self::Survey { recipe: SurveyRecipe::Reconciliation, .. } => K::Reconciliation,
 			Self::Survey { recipe: SurveyRecipe::Corroboration, .. } => K::Corroboration,
 			Self::Drilldown { .. } => K::Drilldown,
@@ -79,6 +87,7 @@ impl Recipe {
 				state: generation.state,
 				predecessor_present: generation.predecessor.is_some(),
 				commits_equal: generation.commit == context.target_commit,
+				basis: generation.carry_basis,
 			}),
 			head_present: context.head_sha.is_some(),
 			access,
@@ -90,7 +99,7 @@ impl Recipe {
 /// Recipe support decided over closed facts, parsed once from stored context.
 pub(crate) mod support {
 	pub use loupe_storage::campaigns::Recipe as CampaignRecipe;
-	pub use loupe_storage::generations::State as GenerationState;
+	pub use loupe_storage::generations::{CarryBasis, State as GenerationState};
 	pub use loupe_storage::review_authority::Access;
 
 	// debug-ok: recipe kinds are closed server policy choices.
@@ -99,6 +108,8 @@ pub(crate) mod support {
 		Bootstrap,
 		Coverage,
 		Incremental,
+		PrepareSuccessor,
+		Impact,
 		Reconciliation,
 		Corroboration,
 		Drilldown,
@@ -111,6 +122,8 @@ pub(crate) mod support {
 		pub state: GenerationState,
 		pub predecessor_present: bool,
 		pub commits_equal: bool,
+		/// Unset before a successor's seal.
+		pub basis: Option<CarryBasis>,
 	}
 
 	// debug-ok: closed variants and booleans only, no stored text.
@@ -139,11 +152,25 @@ pub(crate) mod support {
 			return false;
 		}
 		let active = generation.state == GenerationState::Active;
-		let bootstrap = generation.state == GenerationState::Building
+		let building = generation.state == GenerationState::Building;
+		let successor = building
+			&& generation.predecessor_present
+			&& facts.campaign == CampaignRecipe::Incremental;
+		// A first bootstrap, or a successor continuing as its bootstrap on a
+		// fresh basis.
+		let bootstrap = building
 			&& !generation.predecessor_present
-			&& facts.campaign == CampaignRecipe::Bootstrap;
+			&& facts.campaign == CampaignRecipe::Bootstrap
+			|| successor && generation.basis.is_some_and(|basis| basis != CarryBasis::Carried);
 		match recipe {
 			RecipeKind::Bootstrap => bootstrap,
+			RecipeKind::PrepareSuccessor => successor && generation.basis.is_none(),
+			RecipeKind::Impact => {
+				active
+					&& generation.predecessor_present
+					&& facts.campaign == CampaignRecipe::Incremental
+					&& generation.basis == Some(CarryBasis::Carried)
+			},
 			RecipeKind::Coverage => active,
 			RecipeKind::Incremental => active && facts.campaign == CampaignRecipe::Incremental,
 			RecipeKind::Reconciliation | RecipeKind::Corroboration => false,
@@ -212,14 +239,18 @@ pub fn admission_policy(
 			.and_then(|raw| serde_json::from_str::<Recipe>(raw.expose()).ok())
 			.ok_or(CallbackError::Incompatible(Incompatibility::InvalidData))?,
 		RecipeInput::Planned(decision) => match decision {
-			D::Bootstrap | D::Coverage | D::Incremental => Recipe::Survey {
-				_version: Version1,
-				_assignment_key: AssignmentKey::Ordinary,
-				recipe: match decision {
-					D::Bootstrap => SurveyRecipe::Bootstrap,
-					D::Coverage => SurveyRecipe::Coverage,
-					_ => SurveyRecipe::Incremental,
-				},
+			D::Bootstrap | D::Coverage | D::Incremental | D::PrepareSuccessor | D::Impact => {
+				Recipe::Survey {
+					_version: Version1,
+					_assignment_key: AssignmentKey::Ordinary,
+					recipe: match decision {
+						D::Bootstrap => SurveyRecipe::Bootstrap,
+						D::Coverage => SurveyRecipe::Coverage,
+						D::PrepareSuccessor => SurveyRecipe::PrepareSuccessor,
+						D::Impact => SurveyRecipe::Impact,
+						_ => SurveyRecipe::Incremental,
+					},
+				}
 			},
 			D::Drilldown => Recipe::Drilldown { _version: Version1 },
 			D::Verify => Recipe::Verify { _version: Version1 },
@@ -235,6 +266,8 @@ pub fn admission_policy(
 		Recipe::Survey { recipe: SurveyRecipe::Bootstrap, .. } => D::Bootstrap,
 		Recipe::Survey { recipe: SurveyRecipe::Coverage, .. } => D::Coverage,
 		Recipe::Survey { recipe: SurveyRecipe::Incremental, .. } => D::Incremental,
+		Recipe::Survey { recipe: SurveyRecipe::PrepareSuccessor, .. } => D::PrepareSuccessor,
+		Recipe::Survey { recipe: SurveyRecipe::Impact, .. } => D::Impact,
 		Recipe::Drilldown { .. } => D::Drilldown,
 		Recipe::Verify { .. } => D::Verify,
 		Recipe::Survey { .. } => {

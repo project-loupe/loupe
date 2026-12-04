@@ -2,9 +2,11 @@
 
 Schema v8 adds storage for successor generations: the review of a later commit
 that builds on the previous generation instead of starting over. It adds
-columns and one table, and this release does not use them yet. No campaign is
-opened, production triggers remain legacy, and the migration changes no
-existing value apart from one backfill described below.
+columns and one table, which review campaigns write as successors are
+prepared, carried, surveyed for impact and activated (see ARCH.md, *Successor
+generations*). Production triggers remain legacy, so no campaign is opened by
+the upgrade, and the migration changes no existing value apart from one
+backfill described below.
 
 The new server applies pending migrations automatically when opening the
 database. Schema v8 comes with the coordinated

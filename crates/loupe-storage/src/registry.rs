@@ -149,6 +149,7 @@ mod tests {
 			},
 			verification_enabled: false,
 			require_approval: Some(false),
+			fresh_review_interval_seconds: None,
 		};
 		let ReportingWrite::Done(repo) =
 			register_repository(&db, &operator, &new, Some(&Secret::new("fixture-pat".into())), 0)

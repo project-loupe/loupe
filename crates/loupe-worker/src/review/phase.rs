@@ -25,6 +25,9 @@ pub(super) enum Ended {
 	Sealed,
 	/// The server deferred the pin and already ended the job.
 	Deferred,
+	/// The seal carried a successor forward and the server already ended
+	/// the job with its receipt.
+	SuccessorPrepared,
 }
 
 /// What a failure report needs from the lease, read before preparation
@@ -83,6 +86,10 @@ pub(super) async fn run(
 		},
 		Ok(Ended::Deferred) => {
 			tracing::info!(job_id, "{name} pin deferred; the server ended the job");
+			return;
+		},
+		Ok(Ended::SuccessorPrepared) => {
+			tracing::info!(job_id, "{name} prepared a successor; the server ended the job");
 			return;
 		},
 		Err(_) if security.is_quarantined() => FailureReason::Quarantined,

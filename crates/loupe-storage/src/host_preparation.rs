@@ -29,11 +29,24 @@ pub struct PublishedProfile {
 	pub digest_hex: ReviewDigest<Db>,
 }
 
+/// What the job does after its manifest was sealed.
+// debug-ok: identifiers and a redacted commit owner only.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SealOutcome {
+	Sealed,
+	/// A fresh basis was decided: the job continues as the bootstrap survey.
+	ContinueBootstrap,
+	/// The successor was carried and activated; the job ended with a receipt.
+	SuccessorPrepared {
+		receipt_id: i64,
+		commit: ReviewCommit<Db>,
+	},
+}
+
 /// Prepared authority is issued only after pinning, exact-attempt confirmation
 /// and a second server policy decision over the now-pinned generation.
 pub enum PinOutcome<'scope, 'tx> {
 	Prepared(PhaseScope<'scope, 'tx>),
-	Deferred { receipt: Box<Receipt>, commit: ReviewCommit<Db> },
 }
 
 // debug-ok: retained receipt and commit use redacted owners; reject is closed.

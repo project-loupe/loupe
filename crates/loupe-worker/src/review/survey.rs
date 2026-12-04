@@ -35,6 +35,7 @@ async fn attempt(
 	let prepared = match prepare(runner, env, security, cancel).await {
 		Ok(Preparation::Ready(prepared)) => prepared,
 		Ok(Preparation::Deferred) => return Ok(Ended::Deferred),
+		Ok(Preparation::SuccessorPrepared) => return Ok(Ended::SuccessorPrepared),
 		Err(error) => return Err(FailureReason::from_prepare(&error)),
 	};
 	let agent_cancel = cancel.child_token();

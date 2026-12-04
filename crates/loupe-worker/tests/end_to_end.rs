@@ -78,6 +78,7 @@ impl Validate<&str, Operator> for LocalRepository {
 			},
 			verification_enabled: false,
 			require_approval: None,
+			fresh_review_interval_seconds: None,
 		})
 	}
 }

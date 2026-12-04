@@ -12,12 +12,14 @@
 use std::num::{NonZeroU32, NonZeroU64};
 
 pub use loupe_core::review_metadata::{CommitPolicy, DigestPolicy, ReviewCommit, ReviewDigest};
-use loupe_core::review_payload::{FindingEvidenceV1, GeneratedProfile, Version1};
+use loupe_core::review_payload::{
+	FindingEvidenceV1, GeneratedProfile, UnitResultDisposition, Version1,
+};
 use loupe_core::text::policy::{
 	AnchorText, Argument, Family, InstanceKey, Objective, Reason, ReviewFindingDescription,
 	ReviewFindingTitle, Title,
 };
-use loupe_core::text::{Anchor, BoundedText, IdentPolicy, Identifier, SourceRef};
+use loupe_core::text::{Anchor, BoundedText, IdentPolicy, Identifier, RepoPath, SourceRef};
 use loupe_core::Severity;
 use loupe_provenance::Source;
 
@@ -202,6 +204,111 @@ impl<ContentS: Source> ReviewAssignments<ContentS> {
 	}
 }
 
+/// A source ref of the predecessor whose path moved exactly.
+#[derive(Serialize)]
+#[serde(bound(serialize = ""))]
+pub struct MovedSourceRef<ContentS: Source> {
+	pub old: SourceRef<ContentS>,
+	pub new: SourceRef<ContentS>,
+}
+
+/// The carried conclusion of a touched unit in the predecessor.
+// debug-ok: numeric identity and closed disposition only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PriorConclusion {
+	pub result_id: ReviewId,
+	pub disposition: UnitResultDisposition,
+}
+
+/// A touched predecessor unit, re-created in the successor, for the impact
+/// survey to classify. `source_refs` are its current refs; refs whose path
+/// was deleted are listed only in `removed_refs`.
+#[derive(Serialize)]
+#[serde(bound(serialize = ""))]
+pub struct ImpactReviewUnit<ContentS: Source> {
+	pub review_unit_id: ReviewId,
+	pub assignment_epoch: NonZeroU64,
+	pub title: BoundedText<Title, ContentS>,
+	pub objective: BoundedText<Objective, ContentS>,
+	pub source_refs: LeaseList<SourceRef<ContentS>, 32>,
+	pub removed_refs: LeaseList<SourceRef<ContentS>, 32>,
+	pub moved_refs: LeaseList<MovedSourceRef<ContentS>, 32>,
+	pub dependants: LeaseList<ReviewId, 32>,
+	pub prior_conclusion: Option<PriorConclusion>,
+}
+
+/// Array order is assignment order; a unit can occur only once.
+#[derive(Serialize)]
+#[serde(bound(serialize = ""))]
+#[serde(transparent)]
+pub struct ImpactAssignments<ContentS: Source>(LeaseList<ImpactReviewUnit<ContentS>, 32>);
+impl<ContentS: Source> TryFrom<LeaseList<ImpactReviewUnit<ContentS>, 32>>
+	for ImpactAssignments<ContentS>
+{
+	type Error = &'static str;
+	fn try_from(units: LeaseList<ImpactReviewUnit<ContentS>, 32>) -> Result<Self, Self::Error> {
+		let mut seen = std::collections::HashSet::new();
+		if units.as_slice().iter().any(|unit| !seen.insert(i64::from(unit.review_unit_id))) {
+			return Err("duplicate review unit assignment");
+		}
+		Ok(Self(units))
+	}
+}
+impl<ContentS: Source> ImpactAssignments<ContentS> {
+	pub fn as_slice(&self) -> &[ImpactReviewUnit<ContentS>] {
+		self.0.as_slice()
+	}
+}
+
+// debug-ok: closed change kind with no content.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PathChangeKind {
+	Added,
+	Changed,
+	Deleted,
+	Moved,
+}
+loupe_core::closed_string_enum!(PathChangeKind { Added, Changed, Deleted, Moved });
+
+/// One path that differs between the predecessor and successor inventories.
+/// `added` and `changed` name only `new_path`, `deleted` only `old_path`,
+/// and `moved` both, distinct. Paths are repository paths as in source
+/// refs; an inventory path that is not one is never listed, and the list
+/// that omits it is marked truncated.
+#[derive(Serialize)]
+#[serde(bound(serialize = ""))]
+pub struct ChangedPath<ContentS: Source> {
+	pub kind: PathChangeKind,
+	pub old_path: Option<RepoPath<ContentS>>,
+	pub new_path: Option<RepoPath<ContentS>>,
+}
+impl<ContentS: Source> ChangedPath<ContentS> {
+	pub fn validate(&self) -> Result<(), &'static str> {
+		let shape_ok = match (self.kind, &self.old_path, &self.new_path) {
+			(PathChangeKind::Added | PathChangeKind::Changed, None, Some(_))
+			| (PathChangeKind::Deleted, Some(_), None) => true,
+			(PathChangeKind::Moved, Some(old), Some(new)) => old != new,
+			_ => false,
+		};
+		if shape_ok {
+			Ok(())
+		} else {
+			Err("changed path does not match its kind")
+		}
+	}
+}
+
+/// A bounded prefix of the changed paths. When `truncated`, more paths
+/// changed than are listed; the rest is served by the listing tool.
+#[derive(Serialize)]
+#[serde(bound(serialize = ""))]
+pub struct ChangedPaths<ContentS: Source> {
+	pub entries: LeaseList<ChangedPath<ContentS>, 256>,
+	pub truncated: bool,
+}
+
 // debug-ok: closed protocol scalars or collections delegate to redacted values.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -222,6 +329,19 @@ pub enum BootstrapTarget<ContentS: Source, MetaS: Source> {
 	},
 }
 
+/// The checkout a preparation job resolves: the branch tip, or a generation
+/// the campaign already pinned.
+#[derive(Serialize)]
+#[serde(bound(serialize = ""))]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum PreparationTarget<MetaS: Source> {
+	/// The original ref remains in the enclosing repo/head-branch fields.
+	Unresolved {},
+	Pinned {
+		generation: ReviewGeneration<MetaS>,
+	},
+}
+
 #[derive(Serialize)]
 #[serde(bound(serialize = ""))]
 #[serde(tag = "recipe", rename_all = "snake_case", deny_unknown_fields)]
@@ -230,12 +350,26 @@ pub enum ReviewSurveyContext<ContentS: Source, MetaS: Source> {
 		target: BootstrapTarget<ContentS, MetaS>,
 	},
 	/// Preparation only: an unknown target is not an ordinary empty batch.
-	ResolveTarget {},
+	/// `baseline` is the repository's active generation, if any, against
+	/// which the worker reports ancestry at pin.
+	ResolveTarget {
+		baseline: Option<ReviewGeneration<MetaS>>,
+		target: PreparationTarget<MetaS>,
+	},
 	Ordinary {
 		generation: ReviewGeneration<MetaS>,
 		profile: FrozenReviewProfile<ContentS, MetaS>,
 		ordinary_recipe: OrdinarySurveyRecipe,
 		assignments: ReviewAssignments<ContentS>,
+	},
+	/// Classifies the touched units of an active successor against its
+	/// predecessor; the assignment batch may be empty.
+	Impact {
+		generation: ReviewGeneration<MetaS>,
+		predecessor: ReviewGeneration<MetaS>,
+		profile: FrozenReviewProfile<ContentS, MetaS>,
+		assignments: ImpactAssignments<ContentS>,
+		changed_paths: ChangedPaths<ContentS>,
 	},
 	/// The shape cannot carry a generated profile; runtime remains B8-held.
 	Corroboration {
@@ -309,6 +443,26 @@ record_impls!(ReviewGeneration<MetaS> { generation_id, commit_sha });
 record_impls!(FrozenReviewProfile<ContentS, MetaS> { profile_version, profile_digest, profile });
 record_impls!(AssignedReviewUnit<ContentS> { review_unit_id, assignment_epoch, title, objective, source_refs, depends_on, closure_criteria });
 record_impls!(ReviewSurveyLease<ContentS, MetaS> { provenance, context });
+record_impls!(MovedSourceRef<ContentS> { old, new });
+record_impls!(ImpactReviewUnit<ContentS> { review_unit_id, assignment_epoch, title, objective, source_refs, removed_refs, moved_refs, dependants, prior_conclusion });
+impl<ContentS: Source> Clone for ImpactAssignments<ContentS> {
+	fn clone(&self) -> Self {
+		Self(self.0.clone())
+	}
+}
+impl<ContentS: Source> PartialEq for ImpactAssignments<ContentS> {
+	fn eq(&self, other: &Self) -> bool {
+		self.0 == other.0
+	}
+}
+impl<ContentS: Source> Eq for ImpactAssignments<ContentS> {}
+impl<ContentS: Source> std::fmt::Debug for ImpactAssignments<ContentS> {
+	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+		f.write_str("ImpactAssignments([redacted])")
+	}
+}
+record_impls!(ChangedPath<ContentS> { kind, old_path, new_path });
+record_impls!(ChangedPaths<ContentS> { entries, truncated });
 record_impls!(AssignedReviewLead<ContentS, MetaS> { lead_id, producer_commit_sha, identity_family, identity_anchor, identity_instance_key, source_refs, hypothesis, invariant_or_boundary, next_proof_step, counterevidence, proof_gaps });
 record_impls!(ReviewDrilldownLease<ContentS, MetaS> { provenance, generation, profile, lead });
 record_impls!(AssignedReviewFinding<ContentS, MetaS> { finding_id, reviewed_commit_sha, severity, title, description, identity_family, identity_anchor, identity_instance_key, evidence });
@@ -353,14 +507,40 @@ macro_rules! review_enum_impls {
 		}
 	};
 }
+impl<MetaS: Source> Clone for PreparationTarget<MetaS> {
+	fn clone(&self) -> Self {
+		match self {
+			Self::Unresolved {} => Self::Unresolved {},
+			Self::Pinned { generation } => Self::Pinned { generation: generation.clone() },
+		}
+	}
+}
+impl<MetaS: Source> PartialEq for PreparationTarget<MetaS> {
+	fn eq(&self, other: &Self) -> bool {
+		match (self, other) {
+			(Self::Unresolved {}, Self::Unresolved {}) => true,
+			(Self::Pinned { generation: left }, Self::Pinned { generation: right }) => {
+				left == right
+			},
+			_ => false,
+		}
+	}
+}
+impl<MetaS: Source> Eq for PreparationTarget<MetaS> {}
+impl<MetaS: Source> std::fmt::Debug for PreparationTarget<MetaS> {
+	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+		f.write_str("PreparationTarget([redacted])")
+	}
+}
 review_enum_impls!(BootstrapTarget {
 	Unresolved {},
 	Pinned { generation, published_profile },
 });
 review_enum_impls!(ReviewSurveyContext {
 	Bootstrap { target },
-	ResolveTarget {},
+	ResolveTarget { baseline, target },
 	Ordinary { generation, profile, ordinary_recipe, assignments },
+	Impact { generation, predecessor, profile, assignments, changed_paths },
 	Corroboration { generation, assignments },
 });
 
@@ -449,6 +629,9 @@ mod tests {
 			traits::<BootstrapTarget<C, M>>();
 			traits::<ReviewSurveyContext<C, M>>();
 			traits::<ReviewSurveyLease<C, M>>();
+			traits::<ImpactReviewUnit<C>>();
+			traits::<ImpactAssignments<C>>();
+			traits::<ChangedPaths<C>>();
 			traits::<AssignedReviewLead<C, M>>();
 			traits::<ReviewDrilldownLease<C, M>>();
 			traits::<AssignedReviewFinding<C, M>>();
@@ -577,6 +760,198 @@ mod tests {
 		assert!(decode_value(corroboration.clone()).is_ok());
 		corroboration["context"]["profile"] = profile();
 		assert!(decode_value(corroboration).is_err());
+	}
+
+	fn resolve_target(baseline: Value, target: Value) -> Value {
+		json!({"kind":"review_survey","provenance":provenance(),
+			"context":{"recipe":"resolve_target","baseline":baseline,"target":target}})
+	}
+
+	#[test]
+	fn resolve_target_names_its_baseline_and_target() {
+		let pinned = json!({"kind":"pinned","generation":generation()});
+		for raw in [
+			resolve_target(Value::Null, json!({"kind":"unresolved"})),
+			resolve_target(generation(), json!({"kind":"unresolved"})),
+			resolve_target(generation(), pinned.clone()),
+		] {
+			let payload = decode_value(raw.clone()).unwrap();
+			assert_eq!(serde_json::to_value(&payload).unwrap(), raw);
+		}
+		let LeasePayload::ReviewSurvey(lease) =
+			decode_value(resolve_target(generation(), pinned.clone())).unwrap()
+		else {
+			panic!("survey");
+		};
+		let ReviewSurveyContext::ResolveTarget {
+			baseline: Some(baseline),
+			target: PreparationTarget::Pinned { generation: pinned_generation },
+		} = lease.context
+		else {
+			panic!("pinned resolve target");
+		};
+		let _: &ReviewCommit<Server> = &baseline.commit_sha;
+		assert_eq!(i64::from(pinned_generation.generation_id), 3);
+
+		let mut missing = resolve_target(Value::Null, json!({"kind":"unresolved"}));
+		missing["context"].as_object_mut().unwrap().remove("baseline");
+		assert!(decode_value(missing).is_err(), "baseline is spelled, even when null");
+		let mut missing = resolve_target(Value::Null, json!({"kind":"unresolved"}));
+		missing["context"].as_object_mut().unwrap().remove("target");
+		assert!(decode_value(missing).is_err());
+		for (baseline, target) in [
+			(Value::Null, json!({"kind":"pinned"})),
+			(Value::Null, json!({"kind":"unresolved","generation":generation()})),
+			(Value::Null, json!({"kind":{"unresolved":null}})),
+			(Value::Null, json!({"kind":"resolved"})),
+			(Value::Null, json!("unresolved")),
+			(json!({"generation_id":0,"commit_sha":"a".repeat(40)}), json!({"kind":"unresolved"})),
+			(json!({"generation_id":3,"commit_sha":"main"}), json!({"kind":"unresolved"})),
+		] {
+			let raw = resolve_target(baseline, target);
+			assert!(decode_value(raw.clone()).is_err(), "{raw}");
+		}
+		for pointer in
+			["/context", "/context/baseline", "/context/target", "/context/target/generation"]
+		{
+			let mut raw = resolve_target(generation(), pinned.clone());
+			raw.pointer_mut(pointer)
+				.unwrap()
+				.as_object_mut()
+				.unwrap()
+				.insert("unexpected".into(), json!(true));
+			assert!(decode_value(raw).is_err(), "unknown field accepted at {pointer}");
+		}
+	}
+
+	fn impact_unit(id: i64) -> Value {
+		json!({"review_unit_id":id,"assignment_epoch":3,"title":"Review parser",
+			"objective":"Check input bounds","source_refs":[{"path":"src/new.rs","symbol":null}],
+			"removed_refs":[{"path":"src/gone.rs","symbol":"parse"}],
+			"moved_refs":[{"old":{"path":"src/old.rs","symbol":null},"new":{"path":"src/new.rs","symbol":null}}],
+			"dependants":[9],"prior_conclusion":{"result_id":11,"disposition":"no_lead_found"}})
+	}
+	fn impact() -> Value {
+		json!({"kind":"review_survey","provenance":provenance(),
+			"context":{"recipe":"impact","generation":{"generation_id":4,"commit_sha":"c".repeat(40)},
+				"predecessor":generation(),"profile":profile(),
+				"assignments":[impact_unit(5),impact_unit(6)],
+				"changed_paths":{"entries":[
+					{"kind":"added","old_path":null,"new_path":"src/a.rs"},
+					{"kind":"changed","old_path":null,"new_path":"src/e\u{301}.rs"},
+					{"kind":"deleted","old_path":"src/gone.rs","new_path":null},
+					{"kind":"moved","old_path":"src/old.rs","new_path":"src/new.rs"}],
+					"truncated":true}}})
+	}
+
+	#[test]
+	fn impact_lease_names_predecessor_units_and_changed_paths() {
+		let payload = decode_value(impact()).unwrap();
+		assert_eq!(serde_json::to_value(&payload).unwrap(), impact());
+		let LeasePayload::ReviewSurvey(lease) = payload else { panic!("survey") };
+		let ReviewSurveyContext::Impact { predecessor, assignments, changed_paths, .. } =
+			lease.context
+		else {
+			panic!("impact")
+		};
+		let _: &ReviewCommit<Server> = &predecessor.commit_sha;
+		let unit = &assignments.as_slice()[0];
+		let _: &SourceRef<Agent> = &unit.removed_refs.as_slice()[0];
+		assert_eq!(unit.moved_refs.as_slice()[0].old.path.expose(), "src/old.rs");
+		assert_eq!(
+			unit.prior_conclusion,
+			Some(PriorConclusion {
+				result_id: ReviewId::try_from(11).unwrap(),
+				disposition: UnitResultDisposition::NoLeadFound,
+			})
+		);
+		let _: &Option<RepoPath<Agent>> = &changed_paths.entries.as_slice()[1].new_path;
+		assert_eq!(
+			changed_paths.entries.as_slice()[1].new_path.as_ref().unwrap().expose(),
+			"src/e\u{301}.rs"
+		);
+		assert!(changed_paths.truncated);
+
+		let mut empty = impact();
+		empty["context"]["assignments"] = json!([]);
+		empty["context"]["changed_paths"] = json!({"entries":[],"truncated":false});
+		empty["context"]["assignments"] = json!([{"review_unit_id":5,"assignment_epoch":1,
+			"title":"t","objective":"o","source_refs":[],"removed_refs":[],"moved_refs":[],
+			"dependants":[],"prior_conclusion":null}]);
+		assert_eq!(serde_json::to_value(decode_value(empty.clone()).unwrap()).unwrap(), empty);
+		empty["context"]["assignments"] = json!([]);
+		assert!(decode_value(empty).is_ok(), "an impact batch may be empty");
+	}
+
+	#[test]
+	fn a_survey_recipe_is_spelled_only_as_a_string() {
+		for recipe in [json!({"impact":null}), json!(["impact"])] {
+			let mut raw = impact();
+			raw["context"]["recipe"] = recipe;
+			assert!(decode_value(raw).is_err());
+		}
+	}
+
+	#[test]
+	fn impact_lease_refuses_unknown_fields_bounds_and_open_values() {
+		for pointer in [
+			"/context",
+			"/context/predecessor",
+			"/context/assignments/0",
+			"/context/assignments/0/removed_refs/0",
+			"/context/assignments/0/moved_refs/0",
+			"/context/assignments/0/moved_refs/0/new",
+			"/context/assignments/0/prior_conclusion",
+			"/context/changed_paths",
+			"/context/changed_paths/entries/0",
+		] {
+			let mut raw = impact();
+			raw.pointer_mut(pointer)
+				.unwrap()
+				.as_object_mut()
+				.unwrap()
+				.insert("unexpected".into(), json!(true));
+			assert!(decode_value(raw).is_err(), "unknown field accepted at {pointer}");
+		}
+		let entry =
+			|kind: &str, old: Value, new: Value| json!({"kind":kind,"old_path":old,"new_path":new});
+		for (pointer, value) in [
+			("/context/assignments/1/review_unit_id", json!(5)),
+			("/context/assignments", Value::Array((1..=33).map(impact_unit).collect())),
+			("/context/assignments/0/dependants", json!((1..=33).collect::<Vec<_>>())),
+			("/context/assignments/0/removed_refs", json!(vec![json!({"path":"a"}); 33])),
+			("/context/assignments/0/prior_conclusion/disposition", json!("carried")),
+			("/context/assignments/0/prior_conclusion/disposition", json!({"no_lead_found":null})),
+			("/context/assignments/0/prior_conclusion/result_id", json!(0)),
+			("/context/changed_paths/truncated", json!(null)),
+			(
+				"/context/changed_paths/entries",
+				json!(vec![entry("added", Value::Null, json!("a")); 257]),
+			),
+			("/context/changed_paths/entries/0", entry("added", json!("a"), json!("a"))),
+			("/context/changed_paths/entries/0", entry("changed", json!("a"), Value::Null)),
+			("/context/changed_paths/entries/0", entry("deleted", Value::Null, json!("a"))),
+			("/context/changed_paths/entries/0", entry("moved", json!("a"), json!("a"))),
+			("/context/changed_paths/entries/0", entry("moved", json!("a"), Value::Null)),
+			("/context/changed_paths/entries/0", entry("renamed", json!("a"), json!("b"))),
+			("/context/changed_paths/entries/0", entry("Added", Value::Null, json!("a"))),
+			("/context/changed_paths/entries/0", json!({"kind":"added","new_path":"a"})),
+			("/context/changed_paths/entries/0", entry("added", Value::Null, json!("/abs"))),
+		] {
+			let mut raw = impact();
+			*raw.pointer_mut(pointer).unwrap() = value;
+			assert!(decode_value(raw).is_err(), "invalid {pointer}");
+		}
+		let mut missing = impact();
+		missing["context"]["assignments"][0].as_object_mut().unwrap().remove("prior_conclusion");
+		assert!(decode_value(missing).is_err(), "prior_conclusion is spelled, even when null");
+		let at_bound = |raw: &mut Value| {
+			raw["context"]["changed_paths"]["entries"] =
+				json!(vec![entry("added", Value::Null, json!("a")); 256]);
+		};
+		let mut raw = impact();
+		at_bound(&mut raw);
+		assert!(decode_value(raw).is_ok());
 	}
 
 	#[test]

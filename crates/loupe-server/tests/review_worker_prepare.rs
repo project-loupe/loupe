@@ -204,6 +204,7 @@ fn open_campaign(db: &loupe_storage::Db, base_sha: Option<&str>) {
 				)),
 				base_sha: base.as_ref(),
 				kind_hint: campaign::KindHint::Incremental,
+				fresh: false,
 			},
 			&ReviewPolicy::default(),
 			now(),
@@ -233,6 +234,7 @@ fn ready(preparation: Result<Preparation, PrepareError>) -> Box<PreparedSurvey> 
 	match preparation.unwrap() {
 		Preparation::Ready(prepared) => prepared,
 		Preparation::Deferred => panic!("deferred"),
+		Preparation::SuccessorPrepared => panic!("successor prepared"),
 	}
 }
 
@@ -416,7 +418,7 @@ async fn ordinary_survey_after_activation_receives_profile_and_assignments() {
 }
 
 #[tokio::test]
-async fn deferred_pin_ends_preparation_without_further_calls() {
+async fn a_changed_commit_prepares_a_successor_that_continues_as_bootstrap() {
 	let origin = Origin::new();
 	let first = origin.odd();
 	let f = fixture(origin).await;
@@ -446,8 +448,23 @@ async fn deferred_pin_ends_preparation_without_further_calls() {
 	f.log.take();
 
 	let preparation = run(&f).await.unwrap();
-	assert!(matches!(preparation, Preparation::Deferred));
-	assert_eq!(routes(&f.log.take()), ["pin-target"]);
+	assert!(matches!(preparation, Preparation::Ready(_)), "continues as bootstrap");
+	let calls = f.log.take();
+	let routes = routes(&calls);
+	assert_eq!(routes.first(), Some(&"pin-target"));
+	assert!(routes.contains(&"inventory-batches"), "{routes:?}");
+	assert!(routes.contains(&"seal-inventory"), "{routes:?}");
+	let (basis, state): (String, String) = f
+		.offline
+		.external_corruption(|conn| {
+			Ok(conn.query_row(
+				"SELECT carry_basis,state FROM review_generations WHERE predecessor_generation_id IS NOT NULL",
+				[],
+				|r| Ok((r.get(0)?, r.get(1)?)),
+			)?)
+		})
+		.unwrap();
+	assert_eq!((basis.as_str(), state.as_str()), ("fresh_limit", "building"));
 }
 
 #[tokio::test]

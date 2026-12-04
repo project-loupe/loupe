@@ -45,10 +45,16 @@ pub(crate) struct Update<'a> {
 /// Bootstrap/ordinary classification is derived by the server's authority.
 /// Completed assignments still describe source scope; fresh mapped-unit write
 /// authority is checked separately by the caller after replay and CAS lookup.
+/// The entry a job may dispose of: any entry in a bootstrap; one an assigned
+/// unit names; and in an impact survey also an added, changed or moved path
+/// of its successor.
 pub(crate) fn resolve(
-	tx: &Connection, repo: i64, job: i64, generation: i64, bootstrap: bool, path: &RepoPath<Worker>,
+	tx: &Connection, repo: i64, job: i64, generation: i64, bootstrap: bool, impact: bool,
+	path: &RepoPath<Worker>,
 ) -> Result<Option<Entry>> {
-	Ok(tx.query_row("SELECT i.inventory_entry_id,i.disposition_revision FROM generation_inventory i JOIN generation_manifests m ON m.generation_id=i.generation_id JOIN jobs j ON j.id=?1 AND j.generation_id=i.generation_id WHERE j.repo_id=?5 AND i.generation_id=?2 AND i.source_path=?3 AND i.raw_path=CAST(?3 AS BLOB) AND i.manifest_position IS NOT NULL AND m.sealed_at IS NOT NULL AND m.received_entry_count=m.expected_entry_count AND (?4 OR EXISTS(SELECT 1 FROM job_assigned_review_units a JOIN review_units u ON u.review_unit_id=a.review_unit_id WHERE a.job_id=j.id AND u.generation_id=i.generation_id AND a.assignment_epoch=u.assignment_epoch AND EXISTS(SELECT 1 FROM json_each(u.source_refs) r WHERE json_extract(r.value,'$.path')=?3)))",params![job,generation,path.expose(),bootstrap,repo],|r|Ok(Entry{id:r.get(0)?,generation,path:path.clone(),revision:r.get(1)?})).optional()?)
+	Ok(tx.query_row("SELECT i.inventory_entry_id,i.disposition_revision FROM generation_inventory i JOIN generation_manifests m ON m.generation_id=i.generation_id JOIN jobs j ON j.id=?1 AND j.generation_id=i.generation_id WHERE j.repo_id=?5 AND i.generation_id=?2 AND i.source_path=?3 AND i.raw_path=CAST(?3 AS BLOB) AND i.manifest_position IS NOT NULL AND m.sealed_at IS NOT NULL AND m.received_entry_count=m.expected_entry_count AND (?4
+	 OR (?6 AND EXISTS(SELECT 1 FROM generation_path_changes pc WHERE pc.generation_id=i.generation_id AND pc.new_path=i.raw_path AND pc.kind IN('added','changed','moved')))
+	 OR EXISTS(SELECT 1 FROM job_assigned_review_units a JOIN review_units u ON u.review_unit_id=a.review_unit_id WHERE a.job_id=j.id AND u.generation_id=i.generation_id AND a.assignment_epoch=u.assignment_epoch AND EXISTS(SELECT 1 FROM json_each(u.source_refs) r WHERE json_extract(r.value,'$.path')=?3)))",params![job,generation,path.expose(),bootstrap,repo,impact],|r|Ok(Entry{id:r.get(0)?,generation,path:path.clone(),revision:r.get(1)?})).optional()?)
 }
 
 /// Replace all mappings and advance exactly this entry's revision. Input unit

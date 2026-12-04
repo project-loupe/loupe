@@ -9,13 +9,14 @@ use loupe_core::review_metadata::ReviewCommit;
 use loupe_core::security_event::Operation;
 use loupe_core::RepoSpec;
 use loupe_proto::review_api::{
-	ManifestProgress, PhaseLimitsResponse, PinTargetRequest, PinTargetResponse, ReviewErrorCode,
-	ReviewProtocol,
+	BaselineAncestry, ManifestProgress, PhaseLimitsResponse, PinTargetRequest, PinTargetResponse,
+	ReviewErrorCode, ReviewProtocol, SealOutcome, SuccessorMode,
 };
 use loupe_proto::review_lease::{
 	AssignedReviewFinding, AssignedReviewLead, BootstrapTarget, FrozenReviewProfile,
-	OrdinarySurveyRecipe, ReviewAssignments, ReviewDrilldownLease, ReviewGeneration, ReviewLimits,
-	ReviewProvenance, ReviewSurveyContext, ReviewSurveyLease, ReviewVerifyLease,
+	OrdinarySurveyRecipe, PreparationTarget, ReviewAssignments, ReviewDrilldownLease,
+	ReviewGeneration, ReviewLimits, ReviewProvenance, ReviewSurveyContext, ReviewSurveyLease,
+	ReviewVerifyLease,
 };
 use loupe_proto::{JobCapability, LeaseEnvelope, LeasePayload};
 use loupe_provenance::{Agent, Repo, Secret, Server};
@@ -36,7 +37,7 @@ pub enum PrepareError {
 	#[error("lease is not a survey this worker runs")]
 	UnsupportedLease,
 	/// A lease on one subject of a sealed generation carried another payload,
-	/// or its pin was deferred.
+	/// or a pin or seal outcome does not fit the lease.
 	#[error("unexpected lease payload or pin outcome")]
 	UnexpectedSubject,
 	#[error("hard deadline reached")]
@@ -68,6 +69,9 @@ pub enum SurveyRecipe {
 	Bootstrap,
 	ResolveTarget,
 	Ordinary(OrdinarySurveyRecipe),
+	/// Classifies a successor's touched units; its assignments stay in the
+	/// lease context.
+	Impact,
 }
 
 /// Everything later stages of a survey attempt need.
@@ -87,7 +91,8 @@ pub struct PreparedSurvey {
 	pub commit: ReviewCommit<Repo>,
 	/// The frozen profile, once published.
 	pub profile: Option<FrozenReviewProfile<Agent, Server>>,
-	/// Ordinary surveys' assignment batch, possibly empty.
+	/// Ordinary surveys' assignment batch, possibly empty. An impact
+	/// survey's assignments are in `context`.
 	pub assignments: Option<ReviewAssignments<Agent>>,
 	/// Remaining capacity read after the pin.
 	pub phase_limits: PhaseLimitsResponse,
@@ -127,6 +132,9 @@ pub enum Preparation {
 	/// The server deferred the pin and already ended the job: there is
 	/// nothing to complete.
 	Deferred,
+	/// The seal carried a successor forward and the server ended the job
+	/// with its receipt: there is nothing to complete.
+	SuccessorPrepared,
 }
 
 /// Prepare one survey attempt for `env`. Corroboration surveys and leases
@@ -151,10 +159,11 @@ pub async fn prepare(
 	let ReviewSurveyLease { provenance, context } = *lease;
 	let recipe = match &context {
 		ReviewSurveyContext::Bootstrap { .. } => SurveyRecipe::Bootstrap,
-		ReviewSurveyContext::ResolveTarget {} => SurveyRecipe::ResolveTarget,
+		ReviewSurveyContext::ResolveTarget { .. } => SurveyRecipe::ResolveTarget,
 		ReviewSurveyContext::Ordinary { ordinary_recipe, .. } => {
 			SurveyRecipe::Ordinary(*ordinary_recipe)
 		},
+		ReviewSurveyContext::Impact { .. } => SurveyRecipe::Impact,
 		ReviewSurveyContext::Corroboration { .. } => return Err(PrepareError::UnsupportedLease),
 	};
 	let limits = provenance.limits;
@@ -162,7 +171,18 @@ pub async fn prepare(
 		PhaseJob { job_id, capability: &job_capability, deadline: at(limits.hard_deadline_at) };
 	let revision = match &context {
 		ReviewSurveyContext::Bootstrap { target: BootstrapTarget::Pinned { generation, .. } }
-		| ReviewSurveyContext::Ordinary { generation, .. } => Some(generation.commit_sha.expose()),
+		| ReviewSurveyContext::ResolveTarget {
+			target: PreparationTarget::Pinned { generation },
+			..
+		}
+		| ReviewSurveyContext::Ordinary { generation, .. }
+		| ReviewSurveyContext::Impact { generation, .. } => Some(generation.commit_sha.expose()),
+		_ => None,
+	};
+	let baseline = match &context {
+		ReviewSurveyContext::ResolveTarget { baseline: Some(baseline), .. } => {
+			Some(baseline.commit_sha.expose())
+		},
 		_ => None,
 	};
 	let source = CheckoutSource {
@@ -170,26 +190,59 @@ pub async fn prepare(
 		github_pat,
 		branch: head_branch.as_ref().map(|branch| branch.expose()),
 		revision,
+		baseline,
 	};
 	let observe =
 		if recipe == SurveyRecipe::Bootstrap { Observe::Inventory } else { Observe::Commit };
-	let Pinned { worktree, commit, inventory, response } =
+	let Pinned { worktree, bare, commit, inventory, response } =
 		checkout_and_pin(runner, &job, source, observe, security, cancel).await?;
-	let (generation, profile, assignments) = match response {
-		PinTargetResponse::Prepared { generation, profile, assignments, .. } => {
-			(generation, profile, assignments)
+	let (generation, profile, mut assignments, successor) = match response {
+		PinTargetResponse::Prepared { generation, profile, assignments, successor, .. } => {
+			(generation, profile, assignments, successor.map(|successor| successor.mode))
 		},
 		PinTargetResponse::Deferred { .. } => return Ok(Preparation::Deferred),
 	};
 
 	let client = runner.client();
-	if let Some(inventory) = &inventory {
-		upload(client, &job, security, inventory, cancel).await?;
+	let mut recipe = recipe;
+	match (recipe, successor) {
+		(_, None) => {
+			if let Some(inventory) = &inventory {
+				let outcome =
+					upload(client, &job, security, inventory, Seal::UnlessSealed, cancel).await?;
+				if !matches!(outcome, SealOutcome::Sealed {}) {
+					return Err(PrepareError::UnexpectedSubject);
+				}
+			}
+		},
+		(SurveyRecipe::ResolveTarget, Some(SuccessorMode::Upload)) => {
+			let sha = commit.expose().to_owned();
+			let inventory =
+				tokio::task::spawn_blocking(move || observe_commit(&bare, &sha, InventoryDecoder))
+					.await
+					.map_err(|_| PrepareError::Internal)??;
+			if inventory.commit() != &commit {
+				return Err(PrepareError::CheckoutConflict);
+			}
+			match upload(client, &job, security, &inventory, Seal::Always, cancel).await? {
+				SealOutcome::SuccessorPrepared { .. } => return Ok(Preparation::SuccessorPrepared),
+				SealOutcome::ContinueBootstrap {} => recipe = SurveyRecipe::Bootstrap,
+				SealOutcome::Sealed {} => return Err(PrepareError::UnexpectedSubject),
+			}
+		},
+		(SurveyRecipe::ResolveTarget, Some(SuccessorMode::ContinueBootstrap)) => {
+			recipe = SurveyRecipe::Bootstrap;
+		},
+		(_, Some(_)) => return Err(PrepareError::UnexpectedSubject),
+	}
+	if matches!(recipe, SurveyRecipe::Bootstrap | SurveyRecipe::Impact) {
+		assignments = None;
 	}
 	let profile = profile.or_else(|| match &context {
 		ReviewSurveyContext::Bootstrap {
 			target: BootstrapTarget::Pinned { published_profile, .. },
 		} => published_profile.clone(),
+		ReviewSurveyContext::Impact { profile, .. } => Some(profile.clone()),
 		_ => None,
 	});
 	let phase_limits = client.limits(&job).await?;
@@ -318,6 +371,7 @@ async fn prepare_subject<T>(
 		github_pat,
 		branch: head_branch.as_ref().map(|branch| branch.expose()),
 		revision: Some(leased.commit_sha.expose()),
+		baseline: None,
 	};
 	let Pinned { worktree, commit, response, .. } =
 		checkout_and_pin(runner, &job, source, Observe::Commit, security, cancel).await?;
@@ -348,6 +402,8 @@ pub(crate) struct CheckoutSource<'a> {
 	pub branch: Option<&'a str>,
 	/// The commit to check out; `None` follows the branch tip.
 	pub revision: Option<&'a str>,
+	/// The commit whose ancestry the pin reports, if the lease names one.
+	pub baseline: Option<&'a str>,
 }
 
 /// What to read from the checked-out commit before the pin.
@@ -360,6 +416,8 @@ pub(crate) enum Observe {
 /// A checkout the server accepted as the job's target.
 pub(crate) struct Pinned {
 	pub worktree: CheckedOutWorktree,
+	/// The bare clone the worktree pins, to observe the commit again.
+	pub bare: std::path::PathBuf,
 	pub commit: ReviewCommit<Repo>,
 	/// Present when [`Observe::Inventory`] was asked for.
 	pub inventory: Option<Inventory>,
@@ -378,7 +436,7 @@ pub(crate) async fn checkout_and_pin(
 		return Err(PrepareError::HardDeadline);
 	}
 	let cancelled = || if cancel.is_cancelled() { Err(PrepareError::Cancelled) } else { Ok(()) };
-	let CheckoutSource { repo, github_pat, branch, revision: target } = source;
+	let CheckoutSource { repo, github_pat, branch, revision: target, baseline } = source;
 
 	cancelled()?;
 	let mut cached = LeaseRepo::ensure(runner.cache(), repo, github_pat)
@@ -404,22 +462,31 @@ pub(crate) async fn checkout_and_pin(
 	cancelled()?;
 	// Enumerated from the bare clone while this job still holds its pin.
 	let bare = cached.path().to_owned();
+	let observed = bare.clone();
 	let sha = revision.expose().to_owned();
-	let (commit, inventory) = tokio::task::spawn_blocking(move || match observe {
-		Observe::Inventory => {
-			let inventory = observe_commit(&bare, &sha, InventoryDecoder)?;
-			Ok((inventory.commit().clone(), Some(inventory)))
-		},
-		Observe::Commit => {
-			Ok::<_, InventoryError>((observe_commit(&bare, &sha, CommitDecoder)?, None))
-		},
+	let baseline = baseline.map(str::to_owned);
+	let (commit, inventory, baseline_ancestry) = tokio::task::spawn_blocking(move || {
+		let bare = observed;
+		let (commit, inventory) = match observe {
+			Observe::Inventory => {
+				let inventory = observe_commit(&bare, &sha, InventoryDecoder)?;
+				(inventory.commit().clone(), Some(inventory))
+			},
+			Observe::Commit => (observe_commit(&bare, &sha, CommitDecoder)?, None),
+		};
+		let ancestry = baseline_ancestry(&bare, commit.expose(), baseline.as_deref());
+		Ok::<_, InventoryError>((commit, inventory, ancestry))
 	})
 	.await
 	.map_err(|_| PrepareError::Internal)??;
 	let worktree = cached.pin(worktree);
 	cancelled()?;
 
-	let pin = PinTargetRequest { protocol_version: ReviewProtocol, commit_sha: commit.clone() };
+	let pin = PinTargetRequest {
+		protocol_version: ReviewProtocol,
+		commit_sha: commit.clone(),
+		baseline_ancestry,
+	};
 	let response = guarded(security, Operation::PinTarget, runner.client().pin_target(job, &pin))
 		.await?
 		.map_err(|error| match error {
@@ -433,15 +500,25 @@ pub(crate) async fn checkout_and_pin(
 	{
 		return Err(PrepareError::CheckoutConflict);
 	}
-	Ok(Pinned { worktree, commit, inventory, response })
+	Ok(Pinned { worktree, bare, commit, inventory, response })
+}
+
+/// Whether an upload whose batch already reports the manifest sealed still
+/// calls seal, to learn the seal outcome.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Seal {
+	UnlessSealed,
+	Always,
 }
 
 /// Send chunk 0, continue from the server's received prefix, and seal.
 /// A byte-identical chunk inside the received range only reports progress.
+/// A batch that reports the manifest sealed skips the seal call under
+/// [`Seal::UnlessSealed`], which then reports `sealed`.
 async fn upload(
 	client: &ServerClient, job: &PhaseJob<'_>, security: &JobSecurity, inventory: &Inventory,
-	cancel: &CancellationToken,
-) -> Result<(), PrepareError> {
+	seal: Seal, cancel: &CancellationToken,
+) -> Result<SealOutcome<Server>, PrepareError> {
 	let ranges = inventory.chunks();
 	let mut next = 0;
 	loop {
@@ -455,7 +532,10 @@ async fn upload(
 				.await??;
 		check(&progress, inventory)?;
 		if progress.sealed {
-			return Ok(());
+			if seal == Seal::UnlessSealed {
+				return Ok(SealOutcome::Sealed {});
+			}
+			break;
 		}
 		if progress.received_entry_count == inventory.len() {
 			break;
@@ -470,11 +550,11 @@ async fn upload(
 			.ok_or(PrepareError::ManifestMismatch)?;
 	}
 	let sealed = guarded(security, Operation::SealInventory, client.seal_inventory(job)).await??;
-	check(&sealed, inventory)?;
-	if !sealed.sealed {
+	check(&sealed.progress, inventory)?;
+	if !sealed.progress.sealed {
 		return Err(PrepareError::ManifestMismatch);
 	}
-	Ok(())
+	Ok(sealed.outcome)
 }
 
 fn check(progress: &ManifestProgress<Server>, inventory: &Inventory) -> Result<(), PrepareError> {
@@ -497,6 +577,30 @@ async fn guarded<T>(
 		.run(operation, async { Ok::<_, std::convert::Infallible>(call.await) })
 		.await
 		.map_err(|_| PrepareError::Quarantined)
+}
+
+/// How `commit` relates to the lease's `baseline` commit in the bare clone
+/// at `bare`.
+/// The same commit counts as a descendant; a baseline the clone does not
+/// hold is unknown.
+pub(crate) fn baseline_ancestry(
+	bare: &std::path::Path, commit: &str, baseline: Option<&str>,
+) -> BaselineAncestry {
+	let Some(baseline) = baseline else {
+		return BaselineAncestry::None;
+	};
+	let ancestry = || {
+		let repo = git2::Repository::open(bare).ok()?;
+		let commit = repo.find_commit(git2::Oid::from_str(commit).ok()?).ok()?.id();
+		let baseline = repo.find_commit(git2::Oid::from_str(baseline).ok()?).ok()?.id();
+		let descendant = commit == baseline || repo.graph_descendant_of(commit, baseline).ok()?;
+		Some(if descendant {
+			BaselineAncestry::Descendant
+		} else {
+			BaselineAncestry::NotDescendant
+		})
+	};
+	ancestry().unwrap_or(BaselineAncestry::Unknown)
 }
 
 pub(crate) fn at(epoch_seconds: i64) -> SystemTime {
@@ -622,6 +726,384 @@ mod tests {
 		(base, count)
 	}
 
+	/// An origin on `main` with a root commit, its child at the tip, and an
+	/// unrelated root commit on `other`, returned as `(root, tip, other)`.
+	fn history() -> (tempfile::TempDir, String, [String; 3]) {
+		let dir = tempfile::tempdir().unwrap();
+		let mut options = git2::RepositoryInitOptions::new();
+		options.initial_head("main");
+		let repo = git2::Repository::init_opts(dir.path().join("origin"), &options).unwrap();
+		let sig = git2::Signature::now("loupe-test", "loupe-test@example.com").unwrap();
+		let tree = |content: &[u8]| {
+			let blob = repo.blob(content).unwrap();
+			let mut tree = repo.treebuilder(None).unwrap();
+			tree.insert("main.rs", blob, 0o100644).unwrap();
+			repo.find_tree(tree.write().unwrap()).unwrap()
+		};
+		let root = repo.commit(None, &sig, &sig, "root", &tree(b"fn main() {}\n"), &[]).unwrap();
+		let parent = repo.find_commit(root).unwrap();
+		let tip = repo
+			.commit(
+				Some("refs/heads/main"),
+				&sig,
+				&sig,
+				"tip",
+				&tree(b"fn main() { }\n"),
+				&[&parent],
+			)
+			.unwrap();
+		let other = repo
+			.commit(Some("refs/heads/other"), &sig, &sig, "other", &tree(b"// other\n"), &[])
+			.unwrap();
+		let url = format!("file://{}", dir.path().join("origin").display());
+		(dir, url, [root, tip, other].map(|oid| oid.to_string()))
+	}
+
+	#[test]
+	fn ancestry_compares_the_commit_with_the_baseline() {
+		let (dir, _url, [root, tip, other]) = history();
+		let repo = dir.path().join("origin");
+		let missing = "e".repeat(40);
+		for (commit, baseline, expected) in [
+			(&tip, None, BaselineAncestry::None),
+			(&tip, Some(&root), BaselineAncestry::Descendant),
+			(&tip, Some(&tip), BaselineAncestry::Descendant),
+			(&root, Some(&tip), BaselineAncestry::NotDescendant),
+			(&other, Some(&root), BaselineAncestry::NotDescendant),
+			(&tip, Some(&missing), BaselineAncestry::Unknown),
+		] {
+			assert_eq!(
+				baseline_ancestry(&repo, commit, baseline.map(String::as_str)),
+				expected,
+				"{baseline:?}"
+			);
+		}
+	}
+
+	/// Answers each request by the first route whose path suffix matches, in
+	/// queue order, and records each request's first line and body.
+	type Routes = Arc<std::sync::Mutex<Vec<(&'static str, std::collections::VecDeque<String>)>>>;
+	async fn scripted(
+		routes: Vec<(&'static str, Vec<String>)>,
+	) -> (reqwest::Url, Arc<std::sync::Mutex<Vec<(String, serde_json::Value)>>>) {
+		use tokio::io::{AsyncReadExt, AsyncWriteExt};
+		let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+		let base = format!("http://{}/", listener.local_addr().unwrap()).parse().unwrap();
+		let routes: Routes = Arc::new(std::sync::Mutex::new(
+			routes.into_iter().map(|(route, replies)| (route, replies.into())).collect(),
+		));
+		let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+		let record = seen.clone();
+		tokio::spawn(async move {
+			loop {
+				let (mut stream, _) = listener.accept().await.unwrap();
+				let mut request = Vec::new();
+				let (head, body) = loop {
+					let mut buf = [0; 8192];
+					let read = stream.read(&mut buf).await.unwrap();
+					request.extend_from_slice(&buf[..read]);
+					let Some(end) = request.windows(4).position(|w| w == b"\r\n\r\n") else {
+						continue;
+					};
+					let head = String::from_utf8_lossy(&request[..end]).to_ascii_lowercase();
+					let length: usize = head
+						.lines()
+						.find_map(|line| line.strip_prefix("content-length:"))
+						.map_or(0, |value| value.trim().parse().unwrap());
+					if request.len() >= end + 4 + length || read == 0 {
+						break (head, request[end + 4..].to_vec());
+					}
+				};
+				let line = head.lines().next().unwrap_or("").to_owned();
+				let path = line.split(' ').nth(1).unwrap_or("").split('?').next().unwrap_or("");
+				let reply = routes
+					.lock()
+					.unwrap()
+					.iter_mut()
+					.find(|(route, queue)| path.ends_with(route) && !queue.is_empty())
+					.and_then(|(_, queue)| queue.pop_front());
+				record
+					.lock()
+					.unwrap()
+					.push((line, serde_json::from_slice(&body).unwrap_or(serde_json::Value::Null)));
+				let (status, body) = match reply {
+					Some(body) => (200, body),
+					None => (500, String::new()),
+				};
+				let response = format!(
+					"HTTP/1.1 {status} X\r\nX-Loupe-Protocol: 4\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+					body.len()
+				);
+				let _ = stream.write_all(response.as_bytes()).await;
+			}
+		});
+		(base, seen)
+	}
+
+	fn resolve_target(baseline: Option<&str>, pinned: Option<&str>) -> serde_json::Value {
+		let generation = |sha: &str| json!({"generation_id":3,"commit_sha":sha});
+		json!({"recipe":"resolve_target","baseline":baseline.map(|sha| json!({"generation_id":2,"commit_sha":sha})),
+		"target":match pinned {
+			Some(sha) => json!({"kind":"pinned","generation":generation(sha)}),
+			None => json!({"kind":"unresolved"}),
+		}})
+	}
+
+	fn prepared_pin(commit: &str, successor: serde_json::Value) -> String {
+		json!({"outcome":"prepared","protocol_version":4,
+			"generation":{"generation_id":3,"commit_sha":commit},
+			"profile":null,"assignments":[],"successor":successor})
+		.to_string()
+	}
+
+	#[tokio::test]
+	async fn a_resolve_target_pins_with_its_ancestry_against_the_baseline() {
+		let (_origin, url, [root, tip, other]) = history();
+		let security = JobSecurity::new(Default::default(), vec![]).unwrap();
+		for (baseline, expected) in [
+			(None, "none"),
+			(Some(&root), "descendant"),
+			(Some(&tip), "descendant"),
+			(Some(&other), "not_descendant"),
+		] {
+			let (base, seen) = scripted(vec![
+				("/pin-target", vec![prepared_pin(&tip, json!(null))]),
+				("/limits", vec![limits()]),
+			])
+			.await;
+			let cache = tempfile::tempdir().unwrap();
+			let runner = runner(base, cache.path());
+			let lease =
+				lease_from(resolve_target(baseline.map(String::as_str), None), i64::MAX / 2, &url);
+			let Preparation::Ready(prepared) =
+				prepare(&runner, lease, &security, &CancellationToken::new()).await.unwrap()
+			else {
+				panic!("prepared")
+			};
+			assert_eq!(prepared.recipe, SurveyRecipe::ResolveTarget);
+			let seen = seen.lock().unwrap();
+			assert_eq!(seen[0].0, "post /v1/jobs/1/pin-target http/1.1");
+			assert_eq!(seen[0].1["commit_sha"], json!(tip));
+			assert_eq!(seen[0].1["baseline_ancestry"], json!(expected), "{baseline:?}");
+		}
+	}
+
+	#[tokio::test]
+	async fn a_pinned_resolve_target_checks_out_its_commit() {
+		let (_origin, url, [root, tip, _]) = history();
+		let security = JobSecurity::new(Default::default(), vec![]).unwrap();
+		let (base, seen) = scripted(vec![
+			("/pin-target", vec![prepared_pin(&root, json!(null))]),
+			("/limits", vec![limits()]),
+		])
+		.await;
+		let cache = tempfile::tempdir().unwrap();
+		let runner = runner(base, cache.path());
+		let lease = lease_from(resolve_target(Some(&tip), Some(&root)), i64::MAX / 2, &url);
+		let Preparation::Ready(prepared) =
+			prepare(&runner, lease, &security, &CancellationToken::new()).await.unwrap()
+		else {
+			panic!("prepared")
+		};
+		assert_eq!(prepared.commit.expose(), root);
+		let seen = seen.lock().unwrap();
+		assert_eq!(seen[0].1["commit_sha"], json!(root));
+		assert_eq!(seen[0].1["baseline_ancestry"], json!("not_descendant"));
+	}
+
+	fn progress(inventory: &Inventory, received: u64, sealed: bool) -> serde_json::Value {
+		json!({"protocol_version":4,"expected_entry_count":inventory.len(),
+			"expected_digest":inventory.digest().expose(),"received_entry_count":received,
+			"received_canonical_bytes":0,"sealed":sealed})
+	}
+
+	fn sealed(inventory: &Inventory, outcome: serde_json::Value) -> String {
+		let mut body = progress(inventory, inventory.len(), true);
+		body["outcome"] = outcome;
+		body.to_string()
+	}
+
+	/// Prepare a resolve-target lease whose pin marks `tip` as a successor of
+	/// `root` in `mode`, against `replies` for the other routes.
+	async fn successor(
+		mode: &str, replies: impl FnOnce(&Inventory, &str) -> Vec<(&'static str, Vec<String>)>,
+	) -> (Result<Preparation, PrepareError>, Vec<(String, serde_json::Value)>) {
+		let (origin, url, [root, tip, _]) = history();
+		let inventory = crate::runner::observe_commit(
+			&origin.path().join("origin/.git"),
+			&tip,
+			InventoryDecoder,
+		)
+		.unwrap();
+		let marker = json!({"predecessor":{"generation_id":2,"commit_sha":root},"mode":mode});
+		let mut routes = vec![("/pin-target", vec![prepared_pin(&tip, marker)])];
+		routes.extend(replies(&inventory, &tip));
+		let (base, seen) = scripted(routes).await;
+		let cache = tempfile::tempdir().unwrap();
+		let runner = runner(base, cache.path());
+		let security = JobSecurity::new(Default::default(), vec![]).unwrap();
+		let lease = lease_from(resolve_target(Some(&root), None), i64::MAX / 2, &url);
+		let prepared = prepare(&runner, lease, &security, &CancellationToken::new()).await;
+		let seen =
+			seen.lock().unwrap().iter().map(|(line, body)| (line.clone(), body.clone())).collect();
+		(prepared, seen)
+	}
+
+	fn lines(seen: &[(String, serde_json::Value)]) -> Vec<&str> {
+		seen.iter().map(|(line, _)| line.as_str()).collect()
+	}
+
+	#[tokio::test]
+	async fn a_carried_successor_ends_at_seal_without_reading_limits() {
+		let (prepared, seen) = successor("upload", |inventory, tip| {
+			let outcome = json!({"kind":"successor_prepared",
+				"receipt":{"receipt_id":9,"commit_sha":tip}});
+			vec![
+				(
+					"/inventory-batches",
+					vec![progress(inventory, inventory.len(), false).to_string()],
+				),
+				("/seal-inventory", vec![sealed(inventory, outcome)]),
+				("/limits", vec![limits()]),
+			]
+		})
+		.await;
+		assert!(matches!(prepared, Ok(Preparation::SuccessorPrepared)), "{prepared:?}");
+		assert_eq!(
+			lines(&seen),
+			[
+				"post /v1/jobs/1/pin-target http/1.1",
+				"post /v1/jobs/1/inventory-batches http/1.1",
+				"post /v1/jobs/1/seal-inventory http/1.1"
+			]
+		);
+		assert_eq!(seen[1].1["start_position"], json!(0));
+	}
+
+	#[tokio::test]
+	async fn a_fresh_successor_seals_even_a_replayed_inventory_and_continues_as_bootstrap() {
+		let (prepared, seen) = successor("upload", |inventory, _| {
+			vec![
+				(
+					"/inventory-batches",
+					vec![progress(inventory, inventory.len(), true).to_string()],
+				),
+				("/seal-inventory", vec![sealed(inventory, json!({"kind":"continue_bootstrap"}))]),
+				("/limits", vec![limits()]),
+			]
+		})
+		.await;
+		let Ok(Preparation::Ready(prepared)) = prepared else { panic!("{prepared:?}") };
+		assert_eq!(prepared.recipe, SurveyRecipe::Bootstrap);
+		assert!(!prepared.profile_published());
+		assert!(prepared.assignments.is_none());
+		assert_eq!(
+			lines(&seen),
+			[
+				"post /v1/jobs/1/pin-target http/1.1",
+				"post /v1/jobs/1/inventory-batches http/1.1",
+				"post /v1/jobs/1/seal-inventory http/1.1",
+				"get /v1/jobs/1/limits http/1.1"
+			]
+		);
+	}
+
+	#[tokio::test]
+	async fn a_sealed_fresh_successor_continues_as_bootstrap_without_an_upload() {
+		let (prepared, seen) =
+			successor("continue_bootstrap", |_, _| vec![("/limits", vec![limits()])]).await;
+		let Ok(Preparation::Ready(prepared)) = prepared else { panic!("{prepared:?}") };
+		assert_eq!(prepared.recipe, SurveyRecipe::Bootstrap);
+		assert_eq!(
+			lines(&seen),
+			["post /v1/jobs/1/pin-target http/1.1", "get /v1/jobs/1/limits http/1.1"]
+		);
+	}
+
+	#[tokio::test]
+	async fn a_successor_seal_without_a_successor_outcome_fails_closed() {
+		let (prepared, seen) = successor("upload", |inventory, _| {
+			vec![
+				(
+					"/inventory-batches",
+					vec![progress(inventory, inventory.len(), false).to_string()],
+				),
+				("/seal-inventory", vec![sealed(inventory, json!({"kind":"sealed"}))]),
+				("/limits", vec![limits()]),
+			]
+		})
+		.await;
+		assert!(matches!(prepared, Err(PrepareError::UnexpectedSubject)), "{prepared:?}");
+		assert_eq!(seen.len(), 3, "no limits read after a refused seal outcome");
+	}
+
+	pub(crate) fn impact_context(generation: &str, predecessor: &str) -> serde_json::Value {
+		json!({"recipe":"impact","generation":{"generation_id":3,"commit_sha":generation},
+			"predecessor":{"generation_id":2,"commit_sha":predecessor},
+			"profile":{"profile_version":1,"profile_digest":"b".repeat(64),
+				"profile":{"purpose":"carried profile"}},
+			"assignments":[{"review_unit_id":5,"assignment_epoch":4,"title":"Parser",
+				"objective":"Review parsing","source_refs":[{"path":"main.rs"}],
+				"removed_refs":[{"path":"gone.rs"}],"moved_refs":[],"dependants":[6],
+				"prior_conclusion":{"result_id":8,"disposition":"no_lead_found"}}],
+			"changed_paths":{"entries":[{"kind":"changed","old_path":null,"new_path":"main.rs"}],
+				"truncated":false}})
+	}
+
+	#[tokio::test]
+	async fn an_impact_survey_pins_the_generation_commit_and_keeps_its_lease() {
+		let (_origin, url, [root, tip, _]) = history();
+		let (base, seen) = scripted(vec![
+			("/pin-target", vec![prepared_pin(&root, json!(null))]),
+			("/limits", vec![limits()]),
+		])
+		.await;
+		let cache = tempfile::tempdir().unwrap();
+		let runner = runner(base, cache.path());
+		let security = JobSecurity::new(Default::default(), vec![]).unwrap();
+		let lease = lease_from(impact_context(&root, &tip), i64::MAX / 2, &url);
+		let Preparation::Ready(prepared) =
+			prepare(&runner, lease, &security, &CancellationToken::new()).await.unwrap()
+		else {
+			panic!("prepared")
+		};
+		assert_eq!(prepared.recipe, SurveyRecipe::Impact);
+		assert_eq!(prepared.commit.expose(), root);
+		assert!(prepared.assignments.is_none());
+		assert_eq!(
+			prepared.profile.as_ref().unwrap().profile.expose(),
+			r#"{"purpose":"carried profile"}"#
+		);
+		assert!(prepared.profile_published());
+		let seen = seen.lock().unwrap();
+		assert_eq!(
+			lines(&seen),
+			["post /v1/jobs/1/pin-target http/1.1", "get /v1/jobs/1/limits http/1.1"]
+		);
+		assert_eq!(seen[0].1["baseline_ancestry"], json!("none"));
+		let parts = crate::review::session::SurveySessionParts::from_prepared(
+			&prepared,
+			CancellationToken::new(),
+		);
+		assert_eq!(parts.recipe, crate::review::gate::RecipeClass::Impact);
+		assert_eq!(parts.assignments, [(5, 4)]);
+	}
+
+	#[tokio::test]
+	async fn an_impact_pin_marked_as_a_successor_fails_closed() {
+		let (_origin, url, [root, tip, _]) = history();
+		let marker = json!({"predecessor":{"generation_id":2,"commit_sha":tip},"mode":"upload"});
+		let (base, seen) = scripted(vec![("/pin-target", vec![prepared_pin(&root, marker)])]).await;
+		let cache = tempfile::tempdir().unwrap();
+		let runner = runner(base, cache.path());
+		let security = JobSecurity::new(Default::default(), vec![]).unwrap();
+		let lease = lease_from(impact_context(&root, &tip), i64::MAX / 2, &url);
+		let error =
+			prepare(&runner, lease, &security, &CancellationToken::new()).await.unwrap_err();
+		assert!(matches!(error, PrepareError::UnexpectedSubject), "{error}");
+		assert_eq!(seen.lock().unwrap().len(), 1);
+	}
+
 	fn runner(base: reqwest::Url, cache: &std::path::Path) -> Runner {
 		let cache = Arc::new(RepoCache::new(cache.to_owned(), u64::MAX, None).unwrap());
 		Runner::new(
@@ -640,7 +1122,7 @@ mod tests {
 		let (_origin, url) = origin();
 		let other = json!({"outcome":"prepared","protocol_version":4,
 			"generation":{"generation_id":3,"commit_sha":"f".repeat(40)},
-			"profile":null,"assignments":null});
+			"profile":null,"assignments":null,"successor":null});
 		let (base, requests) = server(200, other.to_string()).await;
 		let cache = tempfile::tempdir().unwrap();
 		let runner = runner(base, cache.path());
@@ -829,7 +1311,7 @@ mod tests {
 		let pin = |profile: serde_json::Value| {
 			json!({"outcome":"prepared","protocol_version":4,
 				"generation":{"generation_id":3,"commit_sha":commit},
-				"profile":profile,"assignments":null})
+				"profile":profile,"assignments":null,"successor":null})
 			.to_string()
 		};
 		let security = JobSecurity::new(Default::default(), vec![]).unwrap();
@@ -939,7 +1421,7 @@ mod tests {
 		for (profile, version) in [(serde_json::Value::Null, 1), (pinned, 2)] {
 			let pin = json!({"outcome":"prepared","protocol_version":4,
 				"generation":{"generation_id":3,"commit_sha":commit},
-				"profile":profile,"assignments":null});
+				"profile":profile,"assignments":null,"successor":null});
 			let (base, heads) = routed(pin.to_string(), limits()).await;
 			let cache = tempfile::tempdir().unwrap();
 			let runner = runner(base, cache.path());

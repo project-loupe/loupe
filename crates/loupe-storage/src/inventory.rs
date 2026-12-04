@@ -1,4 +1,5 @@
 //! Byte-exact inventory references, including visibly unrepresentable entries.
+use loupe_core::inventory_manifest::ManifestEntry;
 use loupe_core::text::policy::{Reason, RevisionText};
 use loupe_core::text::{BoundedText, RepoPath, SourceRef};
 use loupe_provenance::{Agent, Db, Mark, Repo, Source};
@@ -165,6 +166,28 @@ pub(crate) fn manifest_sealed_raw(
 			|row| row.get(0),
 		)
 		.optional()?)
+}
+
+/// Streams a generation's manifest members one row at a time, in manifest order.
+pub(crate) struct ManifestReader<'conn>(rusqlite::Statement<'conn>);
+impl<'conn> ManifestReader<'conn> {
+	pub(crate) fn new(conn: &'conn Connection) -> Result<Self> {
+		Ok(Self(conn.prepare("SELECT manifest_position,raw_path,git_mode,blob_sha FROM generation_inventory WHERE generation_id=?1 AND manifest_position IS NOT NULL ORDER BY manifest_position")?))
+	}
+	/// A gap in the positions is an error. Whether the manifest is sealed, and
+	/// how many members it declares, is the caller's to check.
+	pub(crate) fn entries(
+		&mut self, generation: i64,
+	) -> Result<impl Iterator<Item = Result<ManifestEntry<Db>>> + use<'_, 'conn>> {
+		let mut position = 0u64;
+		Ok(self.0.query_and_then([generation], move |row| {
+			if row.get::<_, u64>(0)? != position {
+				return Err(Error::Conflict(Conflict::InventoryPath));
+			}
+			position += 1;
+			Ok(crate::ingress::host_preparation::manifest_entry(row, 1, 2, 3)?)
+		})?)
+	}
 }
 
 /// Legacy setup only. Managed generations require the host-owned upload path.

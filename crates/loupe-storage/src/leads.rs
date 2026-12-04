@@ -422,11 +422,20 @@ pub fn get_metadata(scope: &crate::scope::RepoScope<'_>, id: i64) -> Result<Opti
 pub(crate) fn get_metadata_raw(conn: &Connection, repo: i64, id: i64) -> Result<Option<Metadata>> {
 	Ok(conn.query_row(&format!("SELECT {COLUMNS} FROM leads WHERE lead_id=?1 AND EXISTS(SELECT 1 FROM review_generations g WHERE g.generation_id=leads.generation_id AND g.repo_id=?2)"),params![id,repo],metadata_row).optional()?)
 }
+/// The unit a lead's verbatim payload names: the unit holding it, or for a
+/// carried lead the one recorded as its origin.
+fn origin_unit(r: &Row<'_>) -> rusqlite::Result<Option<i64>> {
+	if matches!(r.get_ref(29)?, rusqlite::types::ValueRef::Null) {
+		r.get(2)
+	} else {
+		r.get(28)
+	}
+}
 fn evidence_row(r: &Row<'_>) -> Result<StoredEvidence<LeadEvidenceV1<Agent>>> {
 	crate::ingress::require_agent_source(r, 23)?;
 	let evidence = crate::ingress::checkpoint::lead(r, 12, 24)?;
 	if let StoredEvidence::Recorded(value) = &evidence
-		&& (r.get::<_, Option<i64>>(2)? != value.review_unit_id
+		&& (origin_unit(r)? != value.review_unit_id
 			|| r.get::<_, String>(9)? != value.identity_family.expose()
 			|| r.get::<_, String>(10)? != value.identity_anchor.expose()
 			|| r.get::<_, Option<String>>(11)?.as_deref()

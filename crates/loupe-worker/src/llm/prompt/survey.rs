@@ -5,8 +5,10 @@ use std::num::NonZeroU32;
 
 use loupe_core::review_metadata::ReviewCommit;
 use loupe_proto::review_api::{Capacity, PhaseLimitsResponse};
+use loupe_proto::review_impact::CarriedUnitSummary;
 use loupe_proto::review_lease::{
-	OrdinarySurveyRecipe, ReviewAssignments, ReviewGeneration, ReviewLimits,
+	ChangedPath, ChangedPaths, ImpactAssignments, OrdinarySurveyRecipe, ReviewAssignments,
+	ReviewGeneration, ReviewLimits,
 };
 use loupe_provenance::{Agent, Repo, Server, Source};
 use serde::Serialize;
@@ -32,6 +34,37 @@ impl<'a> PromptBuilder<'a> {
 		&mut self, context: &SurveyJobContext<'_>,
 	) -> Result<(), PromptError> {
 		self.projection_from("job_context", Server::NAME, &Context::from(context))
+	}
+
+	pub(crate) fn changed_paths<S: Source>(
+		&mut self, entries: &[ChangedPath<S>],
+	) -> Result<(), PromptError> {
+		self.projection_from("changed_paths", S::NAME, &entries)
+	}
+
+	pub(crate) fn carried_units<S: Source>(
+		&mut self, units: &[CarriedUnitSummary<S>],
+	) -> Result<(), PromptError> {
+		self.projection_from("carried_units", S::NAME, &units)
+	}
+
+	/// The lease's bounded changed paths with their `truncated` flag.
+	pub(crate) fn changed_path_list<S: Source>(
+		&mut self, paths: &ChangedPaths<S>,
+	) -> Result<(), PromptError> {
+		self.projection_from("changed_paths", S::NAME, paths)
+	}
+
+	pub(crate) fn predecessor<S: Source>(
+		&mut self, predecessor: &ReviewGeneration<S>,
+	) -> Result<(), PromptError> {
+		self.projection_from("predecessor", S::NAME, predecessor)
+	}
+
+	pub(crate) fn impact_assignments<S: Source>(
+		&mut self, assignments: &ImpactAssignments<S>,
+	) -> Result<(), PromptError> {
+		self.projection_from("assignments", S::NAME, assignments)
 	}
 
 	pub(crate) fn survey_assignments(
@@ -126,6 +159,7 @@ impl<'a> From<&SurveyJobContext<'a>> for Context<'a> {
 				SurveyRecipe::Ordinary(OrdinarySurveyRecipe::SameCommitIncremental) => {
 					"same_commit_incremental"
 				},
+				SurveyRecipe::Impact => "impact",
 			},
 			attempt: c.attempt,
 			repo_id: c.repo_id,

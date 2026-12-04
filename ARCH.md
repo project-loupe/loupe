@@ -426,8 +426,10 @@ with a drilldown agent and `review:verify:v1` with a verifier agent (see
 [Survey worker](#survey-worker), [Drilldown worker](#drilldown-worker) and
 [Verification worker](#verification-worker)). Production triggers remain
 legacy until cutover. Explicit phase
-advertisements never inherit legacy `verify:*` authority. Reconciliation,
-successor activation and corroboration remain B8-held; proof infrastructure
+advertisements never inherit legacy `verify:*` authority. Successor
+generations are built and activated (see
+[Successor generations](#successor-generations)); full re-review
+(reconciliation) and corroboration remain B8-held; proof infrastructure
 remains Stage C. The startup guard rejects persisted kinds absent from
 `job_kinds`; registered unsupported future kinds remain readable but ineligible.
 
@@ -618,7 +620,8 @@ The explicit quiescent admin reset discards only an incompatible rebuildable
 generation graph. Findings/evidence/reports, job audit/replay history and
 mandatory verification intent survive. A minimal retired identity stub prevents
 reset-ID reuse within a repository lifetime; later normal bootstrap rebuilds
-coverage. There is no automatic GC or implicit successor re-admission.
+coverage. Resetting an active generation abandons its building successors
+unless one has live work. There is no automatic GC.
 
 Public workflows expose narrow synchronous scope/transaction callbacks, not raw
 SQLite connections. Private helpers share their owning transaction and never
@@ -636,6 +639,114 @@ carry-forward requires explicitly remapped dependency IDs. Assignment
 claims compare and bump the epoch and exclude active competing assignments.
 Lead identity collisions append the submitted observation even for closed
 leads; only stale-closed identities can create a successor.
+
+### Successor generations
+
+When a campaign of a repository with an active generation pins another
+commit, it builds a successor generation instead of starting over.
+
+**Pin.** The preparation job (job recipe `prepare_successor`) gets a
+`resolve_target` lease that names the baseline (the active generation and
+its commit) and, on a retry or a pinned open, the pinned target. The worker
+checks out the target and reports `baseline_ancestry`: `descendant` for the
+same commit or a descendant, `not_descendant`, or `unknown` when the clone
+lacks the baseline. Host and operator pins share one generation choice: the
+active generation at its own commit; otherwise the `building` successor of
+that commit is resumed (a fresh campaign never resumes one built without
+it), and every other building generation is abandoned. The pin response
+marks the successor (`upload`, or `continue_bootstrap` when its inventory is
+already sealed for a fresh basis), and the worker uploads and seals its
+inventory as for bootstrap. Highlighted entries are force-all files
+(dependency manifests, lockfiles, build scripts) and security-model sources
+(`SECURITY.md` at any depth, case-insensitive), from two closed lists in
+`loupe-core::impact_paths`.
+
+**Seal.** The seal decides and records the generation's `carry_basis`; the
+first matching row wins:
+
+| Basis | When |
+| --- | --- |
+| `fresh_requested` | the campaign was opened fresh |
+| `fresh_interval` | the repository's fresh review was due at open |
+| `fresh_ancestry` | ancestry is `not_descendant` or `unknown` |
+| `fresh_manifest` | the predecessor has no usable sealed manifest or profile |
+| `fresh_limit` | more than `[review] carry_change_limit_percent` (default 10) of the paths differ; a move counts once |
+| `fresh_security_model` | a security-model source differs |
+| `carried` | otherwise |
+
+The diff is computed on the server from the two sealed manifests (added,
+changed, deleted, exact moves) and stops early once the limit is exceeded.
+
+**Carried basis.** In the seal transaction the server copies the profile,
+records the path changes, and re-creates every unit that is not retired.
+An untouched unit (no ref, inspected path or dependency touched) keeps its
+latest conclusive result verbatim, with its origin, carry depth, base
+commit, current refs and original time recorded; coverage judges such a
+row against its origin. A touched unit opens with `impact_state='pending'`
+and its removed refs set aside; refs of exact moves are rewritten. A
+changed force-all file sends every unit to re-review without an agent.
+Dependencies are remapped and retired ones dropped. Dispositions and
+mappings of unchanged and moved entries are carried; other entries stay
+unresolved. Open and deferred leads are re-created at the successor commit:
+closed `stale` when no ref remains, `needs_revalidation` when a ref was
+lost or moved or their unit is touched; an unfinished drilldown intent
+becomes a first handoff unless its job is still live on the predecessor.
+The successor then activates in the same transaction, retiring the
+predecessor, and every unfinished verification intent of the repository
+is rebound to it (lifecycle and successor waits become pending; waits on
+proof infrastructure or an external dependency stay blocked). The job ends
+with a `successor_prepared` receipt; no agent runs.
+
+**Impact surveys.** While units are pending or changed paths unhandled,
+the active successor admits impact surveys (survey recipe `impact`) of up
+to 32 units. The lease names generation, predecessor, profile, assignments
+with removed and moved refs, dependants and prior conclusion, and at most
+256 changed paths with a `truncated` flag. The agent's catalog adds
+`classify_review_unit` (`carry` with current refs and rationale,
+`re_review`, `retire` with rationale), `list_changed_paths`,
+`list_carried_review_units` and `reopen_carried_review_unit`; it keeps
+`propose_review_unit`, `submit_inventory_disposition` (any added, changed
+or moved path) and `query_same_project_lead_candidates`, and cannot record
+leads, results or a profile. The server only widens: a carry needs refs
+that exist, and a replacement after lost refs; re-review, retirement and
+reopening invalidate the carried results of declared dependants. Coverage
+surveys skip pending units. A unit left unclassified by finalize, exhausted
+attempts, quarantine, campaign end, deadline or budget is reviewed again.
+An impact job that ends without finalizing (exhausted, quarantined,
+cancelled) also marks the generation's changed paths handled, as its
+finalize would, so they stop asking for another impact survey; paths it
+left unresolved stay unresolved inventory for coverage work.
+
+**Fresh basis.** The preparation job continues as the successor's
+bootstrap survey (seal outcome `continue_bootstrap`). The new profile takes
+the predecessor's version plus one. Its finalize activates the successor
+and retires the predecessor; for the fallback bases (ancestry, manifest,
+limit, security model) it first re-creates open leads flagged for
+revalidation, while a requested or periodic fresh review carries none.
+Findings always stay.
+
+**Fresh campaigns.** A campaign opened with `fresh` set is fresh on
+request. Otherwise, when the repository has an active generation, it is
+fresh by interval once the last fresh review is at least the repository's
+`fresh_review_interval_seconds` old (else `[review]
+fresh_review_interval_seconds`, default 56 days), or was never recorded. A
+first review and a requested or periodic fresh review set
+`last_fresh_review_at`; the fallback bases do not. A fresh campaign pinning
+the active commit builds a fresh successor of that commit.
+
+**Follow-ups.** A request that meets an active campaign is noted on it
+(reference, kind and fresh intent), also before its pin; a scheduled
+trigger writes no note. Once the campaign has finished, the next tick opens
+the noted campaign once under the frozen policy; a cancelled campaign's
+note is not honoured, and a `full_review` note is held. A pinned follow-up
+for the reviewed commit with no pending work and no fresh review due opens
+nothing; a branch follow-up that pins the active generation with nothing
+pending ends at the pin with a `nothing_to_do` deferral, without an agent,
+and finishes its campaign. Blocked work does not count as pending.
+
+Held for later slices: full re-review (`reconciliation`) and staleness
+limits (B8b), corroboration (B8c), cleanup of retired and abandoned
+generations (B8d). No production trigger opens campaigns yet.
 
 ### Text and digest boundaries
 

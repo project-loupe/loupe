@@ -551,7 +551,12 @@ async fn encrypted_restart_keeps_lead_result_receipts_and_completed_provenance()
 #[tokio::test]
 async fn evidence_source_identity_does_not_normalize_git_paths() {
 	let f = fixture();
-	post(&f, "pin-target", json!({"protocol_version":4,"commit_sha":SHA})).await;
+	post(
+		&f,
+		"pin-target",
+		json!({"protocol_version":4,"commit_sha":SHA,"baseline_ancestry":"none"}),
+	)
+	.await;
 	let entries = vec![ManifestEntry {
 		raw_path: "e\u{301}.rs".as_bytes().to_vec(),
 		git_mode: 0o100644,

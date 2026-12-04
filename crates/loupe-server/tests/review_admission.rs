@@ -312,6 +312,7 @@ async fn phase_delivery_retains_the_smaller_ceiling() {
 					)),
 					base_sha: None,
 					kind_hint: campaign::KindHint::Incremental,
+					fresh: false,
 				},
 				&f.state.review_policy,
 				now,

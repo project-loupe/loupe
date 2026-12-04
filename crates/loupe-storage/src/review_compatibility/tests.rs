@@ -138,3 +138,43 @@ fn reset_discards_path_changes_and_leaves_a_neutral_tombstone() {
 	})
 	.unwrap();
 }
+
+#[test]
+fn resetting_an_active_generation_abandons_its_building_successor() {
+	for live in [false, true] {
+		let db = fixture();
+		db.with_conn(|conn| {
+			conn.execute_batch(
+				"UPDATE review_generations SET state='building' WHERE generation_id=12",
+			)?;
+			if live {
+				conn.execute_batch("UPDATE jobs SET state='leased' WHERE id=102")?;
+			}
+			Ok(())
+		})
+		.unwrap();
+		let operator = crate::test_support::operator_ingress();
+		let result = reset(&db, &operator, 1, 11, || 501, Ok::<_, Error>);
+		if live {
+			assert!(
+				matches!(result, Err(Error::Conflict(Conflict::JobState))),
+				"a successor with live work is not abandoned under it"
+			);
+			continue;
+		}
+		result.unwrap();
+		db.with_conn(|conn| {
+			let successor: (String, Option<String>, Option<i64>) = conn.query_row(
+				"SELECT state,retired_reason,retired_at FROM review_generations WHERE generation_id=12",
+				[],
+				|r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+			)?;
+			assert_eq!(
+				successor,
+				("retired".into(), Some("abandoned successor".into()), Some(501))
+			);
+			Ok(())
+		})
+		.unwrap();
+	}
+}

@@ -342,6 +342,7 @@ pub fn do_test(data: &[u8]) {
 				assert_eq!(value.scanner_config, back.scanner_config);
 				assert_eq!(value.verification_enabled, back.verification_enabled);
 				assert_eq!(value.require_approval, back.require_approval);
+				assert_eq!(value.fresh_review_interval_seconds, back.fresh_review_interval_seconds);
 				let before = (format!("{value:?}"), format!("{back:?}"));
 				reporting(&mut value.reporting, &mut back.reporting);
 				assert_eq!(

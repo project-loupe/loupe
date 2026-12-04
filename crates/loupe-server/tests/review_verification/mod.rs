@@ -72,7 +72,12 @@ async fn ready_fixture(f: Fixture) -> (Fixture, i64, i64) {
 		job,
 		token,
 	};
-	post(&f, "pin-target", json!({"protocol_version":4,"commit_sha":SHA})).await;
+	post(
+		&f,
+		"pin-target",
+		json!({"protocol_version":4,"commit_sha":SHA,"baseline_ancestry":"none"}),
+	)
+	.await;
 	(f, generation, finding)
 }
 fn scalar(f: &Fixture, sql: &str) -> i64 {
@@ -131,7 +136,12 @@ async fn inconclusive_at_exhaustion_preserves_validating_and_records_only_delaye
 		&f,
 		&format!("UPDATE jobs SET attempts=3,soft_deadline_at=0,submit_by=0 WHERE id={}", f.job),
 	);
-	post(&f, "pin-target", json!({"protocol_version":4,"commit_sha":SHA})).await;
+	post(
+		&f,
+		"pin-target",
+		json!({"protocol_version":4,"commit_sha":SHA,"baseline_ancestry":"none"}),
+	)
+	.await;
 	let started = now();
 	let before = scalar(&f, "SELECT COUNT(*) FROM jobs");
 	let (status, reply) =
@@ -643,7 +653,12 @@ async fn terminal_replay_uses_only_finishing_identity_even_after_restart_and_gen
 				Ok(())
 			})
 			.unwrap();
-		post(&f, "pin-target", json!({"protocol_version":4,"commit_sha":SHA})).await;
+		post(
+			&f,
+			"pin-target",
+			json!({"protocol_version":4,"commit_sha":SHA,"baseline_ancestry":"none"}),
+		)
+		.await;
 		let first = post(&f, "finalize-verification", input.clone()).await;
 		let attempt = first["receipt"]["summary"]["verification_id"].as_i64().unwrap();
 		let original = common::with_repo(&f.state.db, 1, |scope| {

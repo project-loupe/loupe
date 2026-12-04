@@ -10,6 +10,7 @@ use loupe_provenance::{Agent, Server};
 
 use super::ServerClient;
 use crate::client::PhaseError;
+use crate::review::gate::RecipeClass;
 use crate::review::session::{DrilldownSession, PhaseSession, SurveySession, VerifySession};
 
 /// The host state of the review phase an MCP session serves.
@@ -24,6 +25,9 @@ impl PhaseTools {
 	/// The catalog this phase's sessions serve.
 	pub fn mode(&self) -> super::McpMode {
 		match self {
+			Self::Survey(survey) if survey.recipe() == RecipeClass::Impact => {
+				super::McpMode::Impact
+			},
 			Self::Survey(_) => super::McpMode::Survey,
 			Self::Drilldown(_) => super::McpMode::Drilldown,
 			Self::Verify(_) => super::McpMode::Verify,

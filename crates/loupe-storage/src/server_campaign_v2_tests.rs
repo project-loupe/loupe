@@ -117,7 +117,7 @@ fn campaign_creation_freezes_v2_and_charges_only_preparation_once() {
 					&ReviewPolicy::default(),
 					1
 				)?,
-				Opened::Pending { campaign_id: campaign }
+				Opened::Coalesced { campaign_id: campaign }
 			);
 			assert_eq!(
 				tx.query_row("SELECT COUNT(*) FROM jobs WHERE campaign_id=?1", [campaign], |r| {
@@ -583,7 +583,7 @@ fn terminal_summary_downgrades_stale_complete_coverage_and_preserves_unknown() {
 }
 
 #[test]
-fn known_changed_target_is_deferred_without_a_preparation_job_or_charge() {
+fn known_changed_target_opens_a_successor_preparation() {
 	for reference in [
 		RequestedRef::Pinned(&common::marked::operator::text(DIFFERENT)),
 		RequestedRef::Pinned(&common::marked::operator::text(SHA)),
@@ -603,38 +603,35 @@ fn known_changed_target_is_deferred_without_a_preparation_job_or_charge() {
 					)?;
 					if matches!(reference, RequestedRef::Pinned(value) if value.expose() == DIFFERENT)
 					{
-						assert!(
-							matches!(opened, Opened::Deferred { .. }),
-							"known B8 target must not allocate preparation: {opened:?}"
-						);
-						let Opened::Deferred { campaign_id } = opened else { unreachable!() };
+						let (campaign_id, job) = created(opened);
 						let row = campaigns::get(&crate::test_support::scope(tx, 1), campaign_id)?
 							.unwrap();
 						assert_eq!(row.recipe, campaigns::Recipe::Incremental);
 						assert_eq!(row.target_commit_sha.expose(), DIFFERENT);
-						assert_eq!(row.state, campaigns::State::Finished);
-						assert_eq!(row.terminal_reason.unwrap().expose(), "unsupported_recipe");
+						assert_eq!(row.state, campaigns::State::Active);
+						let successor = row.generation_id.expect("a pinned successor");
+						let generation =
+							generations::get(&crate::test_support::scope(tx, 1), successor)?
+								.unwrap();
+						assert_eq!(generation.state, generations::State::Building);
+						assert_eq!(generation.predecessor_generation_id, Some(baseline));
 						assert_eq!(
 							tx.query_row(
-								"SELECT COUNT(*) FROM jobs WHERE campaign_id=?1",
-								[campaign_id],
-								|r| r.get::<_, i64>(0)
+								"SELECT json_extract(recipe,'$.recipe'),generation_id,state FROM jobs WHERE id=?1",
+								[job],
+								|r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?))
 							)?,
-							0
+							("prepare_successor".to_owned(), successor, "queued".to_owned())
 						);
 						assert_eq!(
-							tx.query_row(
-								"SELECT COUNT(*) FROM job_admission_charges WHERE campaign_id=?1",
-								[campaign_id],
-								|r| r.get::<_, i64>(0)
-							)?,
-							0
+							loupe_storage::admission::get_spending(
+								&crate::test_support::scope(tx, 1),
+								campaign_id
+							)?
+							.unwrap()
+							.total()?,
+							1
 						);
-						assert!(loupe_storage::admission::get_spending(
-							&crate::test_support::scope(tx, 1),
-							campaign_id
-						)?
-						.is_none());
 						assert_eq!(
 							generations::get(&crate::test_support::scope(tx, 1), baseline)?
 								.unwrap()
@@ -680,6 +677,33 @@ fn exact_batch_alone_waits_then_preserves_members_on_protected_refusal() {
 		assert_eq!(tx.query_row("SELECT defer_reason FROM review_units",[],|r|r.get::<_,String>(0))?,"protected_capacity");
 		Ok(())
 	})).unwrap();
+}
+
+#[test]
+fn successor_preparation_takes_no_ordinary_batch() {
+	let db = fixture();
+	db.with_conn(|conn| {
+		transaction::immediate(conn, |tx| {
+			let (campaign, _) = idle_campaign(tx, 1, &ReviewPolicy::default(), 0, true)?;
+			tx.execute(
+				"UPDATE jobs SET state='queued',finished_at=NULL,recipe='{\"version\":1,\"phase\":\"survey\",\"recipe\":\"prepare_successor\",\"assignment_key\":\"ordinary\"}' WHERE campaign_id=?1",
+				[campaign],
+			)?;
+			let job = tx.query_row("SELECT id FROM jobs WHERE campaign_id=?1", [campaign], |r| r.get(0))?;
+			assert!(crate::scheduler::initialize_ordinary_batch(tx, job, 0)?.units.is_empty());
+			assert_eq!(
+				tx.query_row(
+					"SELECT (SELECT COUNT(*) FROM job_checkpoints WHERE job_id=?1)+(SELECT COUNT(*) FROM job_assigned_review_units WHERE job_id=?1)",
+					[job],
+					|r| r.get::<_, i64>(0)
+				)?,
+				0,
+				"a successor's preparation selects no batch"
+			);
+			Ok(())
+		})
+	})
+	.unwrap();
 }
 
 #[test]

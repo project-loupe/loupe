@@ -168,12 +168,12 @@ fn pin_responses_carry_profile_and_assignments_and_keep_metadata_server() {
 	let ordinary = json!({"outcome":"prepared","protocol_version":4,
 		"generation":{"generation_id":3,"commit_sha":SHA},
 		"profile":{"profile_version":1,"profile_digest":DIGEST,"profile":{"purpose":"test"}},
-		"assignments":[assignment()]});
+		"assignments":[assignment()],"successor":null});
 	check(&decode, ordinary.clone());
 	check(
 		&decode,
 		json!({"outcome":"prepared","protocol_version":4,
-			"generation":{"generation_id":3,"commit_sha":SHA},"profile":null,"assignments":null}),
+			"generation":{"generation_id":3,"commit_sha":SHA},"profile":null,"assignments":null,"successor":null}),
 	);
 	check(
 		&decode,
@@ -204,6 +204,46 @@ fn pin_responses_carry_profile_and_assignments_and_keep_metadata_server() {
 	let deferred = json!({"outcome":"deferred","protocol_version":4,
 		"receipt":{"receipt_id":2,"commit_sha":SHA,"reason":{"unsupported_recipe":null}}});
 	assert!(decode(&deferred.to_string()).is_err());
+}
+
+#[test]
+fn pin_response_marks_a_successor_with_its_predecessor_and_mode() {
+	let decode = |raw: &str| carried(PinTargetResponseDecoder, raw);
+	let with = |successor: Value| {
+		json!({"outcome":"prepared","protocol_version":4,
+			"generation":{"generation_id":4,"commit_sha":SHA},"profile":null,"assignments":null,
+			"successor":successor})
+	};
+	let predecessor = json!({"generation_id":3,"commit_sha":SHA});
+	for mode in ["upload", "continue_bootstrap"] {
+		let raw = with(json!({"predecessor":predecessor,"mode":mode}));
+		check(&decode, raw.clone());
+		let PinTargetResponse::Prepared { successor: Some(successor), .. } =
+			server_response(raw.to_string().as_bytes())
+				.validate_carrying(PinTargetResponseDecoder)
+				.unwrap()
+		else {
+			panic!("successor");
+		};
+		let _: &crate::review_lease::ReviewGeneration<Server> = &successor.predecessor;
+		assert_eq!(i64::from(successor.predecessor.generation_id), 3);
+	}
+	let mut missing = with(Value::Null);
+	missing.as_object_mut().unwrap().remove("successor");
+	assert!(decode(&missing.to_string()).is_err(), "successor is spelled, even when null");
+	for successor in [
+		json!({"predecessor":predecessor}),
+		json!({"mode":"upload"}),
+		json!({"predecessor":predecessor,"mode":"Upload"}),
+		json!({"predecessor":predecessor,"mode":{"upload":null}}),
+		json!({"predecessor":predecessor,"mode":"upload","unexpected":true}),
+		json!({"predecessor":{"generation_id":3,"commit_sha":SHA,"x":1},"mode":"upload"}),
+		json!({"predecessor":{"generation_id":0,"commit_sha":SHA},"mode":"upload"}),
+		json!("upload"),
+	] {
+		let raw = with(successor);
+		assert!(decode(&raw.to_string()).is_err(), "{raw}");
+	}
 }
 
 #[test]
@@ -479,4 +519,51 @@ fn verification_responses_stop_at_the_route_response_cap() {
 	let boundary = format!("{raw}{}", " ".repeat(16 * 1024 - raw.len()));
 	assert!(plain(VerificationTerminalResponseDecoder, &boundary).is_ok());
 	assert!(plain(VerificationTerminalResponseDecoder, &(boundary + " ")).is_err());
+}
+
+#[test]
+fn seal_response_reports_its_outcome() {
+	let decode = |raw: &str| plain(SealInventoryResponseDecoder, raw);
+	let with = |outcome: Value| {
+		json!({"protocol_version":4,"expected_entry_count":2,"expected_digest":DIGEST,
+			"received_entry_count":2,"received_canonical_bytes":80,"sealed":true,
+			"outcome":outcome})
+	};
+	for outcome in [
+		json!({"kind":"sealed"}),
+		json!({"kind":"continue_bootstrap"}),
+		json!({"kind":"successor_prepared","receipt":{"receipt_id":7,"commit_sha":SHA}}),
+	] {
+		check(&decode, with(outcome));
+	}
+	let response = server_response(
+		with(json!({"kind":"successor_prepared","receipt":{"receipt_id":7,"commit_sha":SHA}}))
+			.to_string()
+			.as_bytes(),
+	)
+	.validate(SealInventoryResponseDecoder)
+	.unwrap();
+	let SealOutcome::SuccessorPrepared { receipt } = &response.outcome else {
+		panic!("successor prepared")
+	};
+	let _: &crate::review_lease::ReviewCommit<Server> = &receipt.commit_sha;
+	let mut missing = with(json!({"kind":"sealed"}));
+	missing.as_object_mut().unwrap().remove("outcome");
+	assert!(decode(&missing.to_string()).is_err());
+	for outcome in [
+		json!(null),
+		json!("sealed"),
+		json!({"kind":{"sealed":null}}),
+		json!({"kind":"Sealed"}),
+		json!({"kind":"deferred"}),
+		json!({"kind":"sealed","receipt":{"receipt_id":7,"commit_sha":SHA}}),
+		json!({"kind":"continue_bootstrap","unexpected":0}),
+		json!({"kind":"successor_prepared"}),
+		json!({"kind":"successor_prepared","receipt":{"receipt_id":0,"commit_sha":SHA}}),
+		json!({"kind":"successor_prepared","receipt":{"receipt_id":7,"commit_sha":"zz"}}),
+		json!({"kind":"successor_prepared","receipt":{"receipt_id":7,"commit_sha":SHA,"x":1}}),
+	] {
+		let raw = with(outcome);
+		assert!(decode(&raw.to_string()).is_err(), "{raw}");
+	}
 }

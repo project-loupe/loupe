@@ -29,6 +29,11 @@ fn evidence(
 fn owned_result(
 	tx: &Connection, generation: i64, producer: i64, payload: &UnitResultPayloadV1<Agent>,
 ) -> Result<bool> {
+	owned_unit(tx, generation, producer, payload.review_unit_id, payload.assignment_epoch)
+}
+fn owned_unit(
+	tx: &Connection, generation: i64, producer: i64, unit: i64, epoch: i64,
+) -> Result<bool> {
 	Ok(tx.query_row(
 		"SELECT EXISTS(SELECT 1 FROM review_units u JOIN jobs j ON j.id=?3
 		JOIN review_generations g ON g.generation_id=u.generation_id
@@ -39,7 +44,7 @@ fn owned_result(
 		WHERE other.review_unit_id=u.review_unit_id AND other.job_id<>j.id AND live.state IN('queued','leased'))
 		AND ((u.created_by_job_id=j.id AND ?4=0) OR EXISTS(SELECT 1 FROM job_assigned_review_units a
 		WHERE a.job_id=j.id AND a.review_unit_id=u.review_unit_id AND a.assignment_epoch=?4)))",
-		params![payload.review_unit_id, generation, producer, payload.assignment_epoch,loupe_core::WORKFLOW_CONTRACT_VERSION],
+		params![unit, generation, producer, epoch,loupe_core::WORKFLOW_CONTRACT_VERSION],
 		|r| r.get(0),
 	)?)
 }
@@ -52,7 +57,7 @@ fn validate_producer(
 		return Err(incompatible());
 	}
 	let mut statement = tx.prepare(
-		"SELECT r.review_unit_result_id,r.commit_sha,r.profile_version
+		"SELECT r.review_unit_result_id,r.commit_sha,r.profile_version,r.review_unit_id,r.origin_review_unit_id,r.carried_refs
         FROM review_unit_results r JOIN review_units u ON u.review_unit_id=r.review_unit_id
         JOIN review_generations g ON g.generation_id=u.generation_id
         WHERE r.produced_by_job_id=?1 AND r.invalidated=0 AND u.generation_id=?2 AND g.repo_id=?3
@@ -69,8 +74,35 @@ fn validate_producer(
 		};
 		if crate::ingress::profile::commit(row, 1)?.expose() != generation.commit_sha.expose()
 			|| row.get::<_, i64>(2)? != generation.profile_version
-			|| !owned_result(tx, generation.generation_id, scope.job.id, &payload)?
 		{
+			return Err(incompatible());
+		}
+		// The evidence read already matched a carried payload to its origin
+		// columns. The producer carried it into a unit it created, or an
+		// impact survey carried it into a unit assigned to it.
+		if row.get::<_, Option<i64>>(4)?.is_some() {
+			let unit: i64 = row.get(3)?;
+			let refs = crate::ingress::optional_inspected_refs(row, 5)?.ok_or_else(incompatible)?;
+			let epoch: i64 = tx.query_row(
+				"SELECT assignment_epoch FROM review_units WHERE review_unit_id=?1",
+				[unit],
+				|r| r.get(0),
+			)?;
+			if payload.disposition == UnitResultDisposition::NeedsFollowUp
+				|| !owned_unit(tx, generation.generation_id, scope.job.id, unit, epoch)?
+				|| unit_holds::get_hold_raw(tx, generation.repo_id, unit)?.is_some()
+			{
+				return Err(incompatible());
+			}
+			inventory::verify_refs_raw(
+				tx,
+				generation.repo_id,
+				generation.generation_id,
+				refs.as_slice(),
+			)?;
+			continue;
+		}
+		if !owned_result(tx, generation.generation_id, scope.job.id, &payload)? {
 			return Err(incompatible());
 		}
 		if !scope.bootstrap {
@@ -175,16 +207,35 @@ fn finalize(scope: &PhaseScope<'_, '_>, payload: &TerminalPayload) -> Result<Sur
 	let generation =
 		generations::get_for_repo_raw(tx, repo, generation_id)?.ok_or(Error::ScopeDenied)?;
 	if generation.state == generations::State::Building {
-		let owns:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM generation_manifests m JOIN review_generations g ON g.generation_id=m.generation_id WHERE g.generation_id=?1 AND g.repo_id=?2 AND m.owner_job_id=?3 AND g.predecessor_generation_id IS NULL AND m.sealed_at IS NOT NULL)",params![generation_id,repo,scope.job.id],|row|row.get(0))?;
+		let owns:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM generation_manifests m JOIN review_generations g ON g.generation_id=m.generation_id WHERE g.generation_id=?1 AND g.repo_id=?2 AND m.owner_job_id=?3 AND (g.predecessor_generation_id IS NULL OR g.carry_basis<>'carried') AND m.sealed_at IS NOT NULL)",params![generation_id,repo,scope.job.id],|row|row.get(0))?;
 		if !scope.bootstrap || !owns {
 			return Err(Error::ScopeDenied);
 		}
 	}
 	let audit = terminal::audit(scope)?;
 	validate_producer(tx, scope, &generation)?;
+	// An impact survey leaves no touched unit unclassified: what it did not
+	// classify is reviewed again.
+	let impact: bool = tx.query_row(
+		&format!(
+			"SELECT json_valid(recipe) AND json_extract(recipe,'$.recipe')='{}' FROM jobs WHERE id=?1",
+			crate::scheduler::SurveyRecipe::Impact.as_str()
+		),
+		[scope.job.id],
+		|r| r.get(0),
+	)?;
+	if impact {
+		crate::review_units::settle_impact_raw(
+			tx,
+			crate::review_units::ImpactExit::Finalize {
+				job: scope.job.id,
+				generation: generation_id,
+			},
+		)?;
+	}
 	let mut summary = coverage(tx, &generation)?;
 	if generation.state == generations::State::Building {
-		generations::activate_raw(tx, repo, generation_id, now)?;
+		activate_bootstrap(scope, &generation)?;
 	}
 	generations::set_coverage_raw(
 		tx,
@@ -202,6 +253,48 @@ fn finalize(scope: &PhaseScope<'_, '_>, payload: &TerminalPayload) -> Result<Sur
 		count.checked_add(u64::from(batch.expected_unit_count)).ok_or_else(incompatible)
 	})?;
 	terminal::seal(scope, &audit, payload, &summary)
+}
+
+/// Activates a bootstrap, retiring a predecessor it replaces. A fallback
+/// fresh basis brings the predecessor's leads along for revalidation; every
+/// unfinished verification follows the activated generation; a first or a
+/// requested or periodic fresh review resets the repository's clock.
+fn activate_bootstrap(
+	scope: &PhaseScope<'_, '_>, generation: &generations::Generation,
+) -> Result<()> {
+	use generations::CarryBasis as B;
+	let tx = scope.transaction.conn;
+	let now = scope.transaction.now;
+	let repo = generation.repo_id;
+	let id = generation.generation_id;
+	if let Some(predecessor) = generation.predecessor_generation_id
+		&& !matches!(generation.carry_basis, Some(B::FreshRequested | B::FreshInterval))
+	{
+		crate::carry::carry_leads_fresh_raw(
+			tx,
+			repo,
+			&crate::carry::Request {
+				predecessor,
+				successor: id,
+				campaign: scope.job.campaign_id,
+				job: scope.job.id,
+				now,
+			},
+		)?;
+	}
+	generations::activate_raw(tx, repo, id, now)?;
+	if generation.predecessor_generation_id.is_some() {
+		crate::review_intents::rebind_verification_raw(tx, repo, id, scope.job.campaign_id, now)?;
+	}
+	if generation.predecessor_generation_id.is_none()
+		|| matches!(generation.carry_basis, Some(B::FreshRequested | B::FreshInterval))
+	{
+		tx.execute(
+			"UPDATE registered_repos SET last_fresh_review_at=?2 WHERE id=?1",
+			params![repo, now],
+		)?;
+	}
+	Ok(())
 }
 
 #[cfg(test)]

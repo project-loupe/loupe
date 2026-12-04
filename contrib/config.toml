@@ -94,6 +94,15 @@ verification_default = true
 # survey_token_budget = 2000000
 # drilldown_token_budget = 3000000
 # verify_token_budget = 4000000
+#
+# Successor generations — read when the decision is made, not frozen:
+# a successor whose inventory differs from its predecessor's in more than
+# this percentage of paths (0..=100) is reviewed fresh instead of carried.
+# carry_change_limit_percent = 10
+# A campaign opened once a repository's last fresh review is at least this
+# old reviews it afresh; `loupectl repo update --fresh-review-interval`
+# overrides it per repository. Default 56 days.
+# fresh_review_interval_seconds = 4838400
 
 [github_app]
 # Optional allowlist for reporting through the server-wide GitHub App

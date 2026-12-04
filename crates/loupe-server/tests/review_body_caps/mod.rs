@@ -3,9 +3,9 @@
 use loupe_server::review::http::{CONTROL_ROUTES, PHASE_ROUTES};
 use loupe_server::routes::{
 	review_compatibility as compat, review_context as context, review_drilldown as drilldown,
-	review_evidence as evidence, review_host as host, review_inventory as inventory,
-	review_lifecycle as lifecycle, review_survey as survey, review_units as units,
-	review_verification as verification,
+	review_evidence as evidence, review_host as host, review_impact as impact,
+	review_inventory as inventory, review_lifecycle as lifecycle, review_survey as survey,
+	review_units as units, review_verification as verification,
 };
 
 use super::*;
@@ -153,6 +153,25 @@ fn table() -> Vec<Row> {
 			context::CANDIDATES_RESPONSE_CAP,
 			64 * KIB,
 		),
+		row(
+			"/v1/jobs/{id}/review-unit-classifications",
+			capped(impact::REQUEST_CAP, loupe_proto::review_impact::MAX_REQUEST_BYTES, Worker),
+			impact::RESPONSE_CAP,
+			8 * KIB,
+		),
+		row(
+			"/v1/jobs/{id}/carried-review-unit-reopenings",
+			capped(impact::REQUEST_CAP, loupe_proto::review_impact::MAX_REQUEST_BYTES, Worker),
+			impact::RESPONSE_CAP,
+			8 * KIB,
+		),
+		row("/v1/jobs/{id}/changed-paths", Intake::Empty, impact::LISTING_RESPONSE_CAP, 256 * KIB),
+		row(
+			"/v1/jobs/{id}/carried-review-units",
+			Intake::Empty,
+			impact::LISTING_RESPONSE_CAP,
+			256 * KIB,
+		),
 	]
 }
 
@@ -174,10 +193,13 @@ fn mounted_review_routes() -> Vec<String> {
 async fn send(
 	f: &Fixture, admin: Option<&PeerCert>, path: &str, body: Body,
 ) -> (StatusCode, Value) {
-	let get = path.ends_with("/limits") || path.ends_with("/lead-candidates");
+	let get = path.ends_with("/limits")
+		|| path.ends_with("/lead-candidates")
+		|| path.ends_with("/changed-paths")
+		|| path.ends_with("/carried-review-units");
 	let uri = if path.starts_with("/v1/review-generations/") {
 		path.replace("{id}", "1")
-	} else if path.ends_with("/lead-candidates") {
+	} else if path.ends_with("/lead-candidates") || path.ends_with("/carried-review-units") {
 		path.replace("{id}", &f.job.to_string()) + "?query=auth"
 	} else {
 		path.replace("{id}", &f.job.to_string())

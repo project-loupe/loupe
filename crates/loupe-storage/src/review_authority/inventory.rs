@@ -25,9 +25,16 @@ impl PhaseScope<'_, '_> {
 			return Ok(receipt);
 		}
 		let generation = job.generation_id.ok_or(Error::ScopeDenied)?;
-		let entry =
-			stored::resolve(conn, job.repo_id, job.id, generation, self.bootstrap, request.path)?
-				.ok_or(Error::ScopeDenied)?;
+		let entry = stored::resolve(
+			conn,
+			job.repo_id,
+			job.id,
+			generation,
+			self.bootstrap,
+			self.is_impact()?,
+			request.path,
+		)?
+		.ok_or(Error::ScopeDenied)?;
 		if entry.revision() != request.expected_revision {
 			return Err(Error::Conflict(Conflict::InventoryRevision(entry.revision())));
 		}
@@ -65,9 +72,12 @@ impl PhaseScope<'_, '_> {
 
 	/// Reference authority is not permission to submit another assessment:
 	/// completed results and holds retain exact owned membership/epoch.
+	/// An impact survey may also reference the units it proposed.
 	pub(super) fn survey_unit_reference(&self, id: i64, epoch: i64) -> Result<bool> {
 		let membership = if self.bootstrap {
 			"u.created_by_job_id=?3"
+		} else if self.is_impact()? {
+			"(u.created_by_job_id=?3 OR EXISTS(SELECT 1 FROM job_assigned_review_units a WHERE a.job_id=?3 AND a.review_unit_id=u.review_unit_id AND a.assignment_epoch=?4))"
 		} else {
 			"EXISTS(SELECT 1 FROM job_assigned_review_units a WHERE a.job_id=?3 AND a.review_unit_id=u.review_unit_id AND a.assignment_epoch=?4)"
 		};

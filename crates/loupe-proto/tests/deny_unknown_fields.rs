@@ -25,7 +25,12 @@ const EXCEPTIONS: &[(&str, &str, &str)] = &[
 	(
 		"loupe-proto/src/review_api/responses.rs",
 		"Tag",
-		"the pin response peeks only the outcome tag; each per-variant Wire re-parses the same bytes with deny_unknown_fields",
+		"the pin and seal responses peek only their outcome tag; each per-variant Wire re-parses the same bytes with deny_unknown_fields",
+	),
+	(
+		"loupe-proto/src/review_impact.rs",
+		"Tag",
+		"the impact decision peeks only the kind tag; each per-variant Wire re-parses the same bytes with deny_unknown_fields",
 	),
 ];
 

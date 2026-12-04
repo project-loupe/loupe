@@ -62,12 +62,16 @@ pub fn reap_once(db: &Db, now: i64) -> anyhow::Result<usize> {
 /// it during shutdown. Cancels cleanly when `cancel` fires. Pokes
 /// `job_arrived` whenever it enqueues something so long-polling
 /// workers wake immediately.
+/// `fresh_review_interval_seconds` is the server default for the follow-up
+/// campaigns the ticks open.
 pub fn spawn_scheduler(
 	db: std::sync::Arc<Db>, job_arrived: std::sync::Arc<Notify>, cancel: CancellationToken,
+	fresh_review_interval_seconds: i64,
 ) -> tokio::task::JoinHandle<()> {
 	tokio::spawn(async move {
 		let mut interval = tokio::time::interval(SCHEDULER_TICK);
-		let mut maintenance = crate::review::campaign::Maintenance::default();
+		let mut maintenance =
+			crate::review::campaign::Maintenance::new(fresh_review_interval_seconds);
 		interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 		loop {
 			tokio::select! {
@@ -138,6 +142,7 @@ mod tests {
 					},
 					verification_enabled: false,
 					require_approval: None,
+					fresh_review_interval_seconds: None,
 				},
 				Some(&loupe_provenance::Secret::new("x".into())),
 				0,

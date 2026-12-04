@@ -42,6 +42,8 @@ pub(super) struct McpRequestDecoder {
 pub(super) enum Catalog {
 	Legacy,
 	Survey,
+	/// The impact survey: the survey tools it keeps and its own.
+	Impact,
 	Drilldown,
 	Verify,
 }
@@ -99,6 +101,10 @@ pub(super) enum ToolName {
 	SiblingLead,
 	FinalizeDrilldown,
 	FinalizeVerification,
+	Classify,
+	ListCarried,
+	Reopen,
+	ChangedPaths,
 	Unknown(String),
 }
 impl ToolName {
@@ -119,6 +125,15 @@ impl ToolName {
 			(Catalog::Survey, "submit_inventory_disposition") => Self::Disposition,
 			(Catalog::Survey, "query_same_project_lead_candidates") => Self::Candidates,
 			(Catalog::Survey, "finalize_survey") => Self::Finalize,
+			(Catalog::Impact, "get_job_limits") => Self::JobLimits,
+			(Catalog::Impact, "classify_review_unit") => Self::Classify,
+			(Catalog::Impact, "list_carried_review_units") => Self::ListCarried,
+			(Catalog::Impact, "reopen_carried_review_unit") => Self::Reopen,
+			(Catalog::Impact, "list_changed_paths") => Self::ChangedPaths,
+			(Catalog::Impact, "propose_review_unit") => Self::ProposeUnit,
+			(Catalog::Impact, "submit_inventory_disposition") => Self::Disposition,
+			(Catalog::Impact, "query_same_project_lead_candidates") => Self::Candidates,
+			(Catalog::Impact, "finalize_survey") => Self::Finalize,
 			(Catalog::Drilldown, "get_job_limits") => Self::JobLimits,
 			(Catalog::Drilldown, "query_same_project_lead_candidates") => Self::Candidates,
 			(Catalog::Drilldown, "submit_sibling_lead") => Self::SiblingLead,
@@ -146,6 +161,10 @@ impl ToolName {
 			Self::SiblingLead => Operation::McpSubmitSiblingLead,
 			Self::FinalizeDrilldown => Operation::McpFinalizeDrilldown,
 			Self::FinalizeVerification => Operation::McpFinalizeVerification,
+			Self::Classify => Operation::McpClassifyReviewUnit,
+			Self::ListCarried => Operation::McpListCarriedReviewUnits,
+			Self::Reopen => Operation::McpReopenCarriedReviewUnit,
+			Self::ChangedPaths => Operation::McpListChangedPaths,
 			Self::Get | Self::Unknown(_) => Operation::ReadFinding,
 		}
 	}
@@ -169,6 +188,10 @@ impl ToolName {
 			Self::SiblingLead => "submit_sibling_lead",
 			Self::FinalizeDrilldown => "finalize_drilldown",
 			Self::FinalizeVerification => "finalize_verification",
+			Self::Classify => "classify_review_unit",
+			Self::ListCarried => "list_carried_review_units",
+			Self::Reopen => "reopen_carried_review_unit",
+			Self::ChangedPaths => "list_changed_paths",
 			Self::Unknown(_) => "unknown",
 		}
 	}
@@ -193,6 +216,11 @@ pub(super) enum Arguments {
 	SiblingLead(Box<LeadArgs>),
 	FinalizeDrilldown(Box<loupe_core::review_payload::DrilldownTerminalV1<Agent>>),
 	FinalizeVerification(Box<loupe_core::review_payload::VerificationTerminalV1<Agent>>),
+	/// `assignment_epoch` is 0 until the host supplies the unit's epoch.
+	Classify(Box<loupe_proto::review_impact::ClassifyReviewUnitRequest<Agent>>),
+	Reopen(Box<loupe_proto::review_impact::ReopenCarriedReviewUnitRequest<Agent>>),
+	CarriedUnits(loupe_proto::review_impact::CarriedUnitsQuery<Agent>),
+	ChangedPaths(loupe_proto::review_impact::ChangedPathsQuery),
 }
 pub(super) struct DecodedQueryArgs {
 	pub(super) query: BoundedText<QueryText, Agent>,
@@ -333,6 +361,7 @@ macro_rules! carry {
 }
 
 mod drilldown;
+mod impact;
 mod phase;
 mod survey;
 mod verify;
@@ -431,6 +460,9 @@ fn arguments(
 			return drilldown::arguments(u, name, &fields);
 		},
 		ToolName::FinalizeVerification => return verify::arguments(u, &fields),
+		ToolName::Classify | ToolName::ListCarried | ToolName::Reopen | ToolName::ChangedPaths => {
+			return impact::arguments(u, name, &fields);
+		},
 		_ => return survey::arguments(u, name, &fields),
 	})
 }

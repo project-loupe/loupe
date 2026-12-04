@@ -67,7 +67,7 @@ pub(crate) fn pending(
 			groups.push(row?);
 		}
 	}
-	let ordinary: bool = tx.query_row(&format!("SELECT EXISTS(SELECT 1 FROM review_units u JOIN review_generations g ON g.generation_id=u.generation_id JOIN review_campaigns c ON c.generation_id=g.generation_id AND c.repo_id=g.repo_id WHERE c.campaign_id=?1 AND c.repo_id=?2 AND g.state='active' AND {})", *review_units::UNIT_NEEDS_WORK), params![campaign,repo], |r| r.get(0))?;
+	let ordinary: bool = tx.query_row(&format!("SELECT EXISTS(SELECT 1 FROM review_units u JOIN review_generations g ON g.generation_id=u.generation_id JOIN review_campaigns c ON c.generation_id=g.generation_id AND c.repo_id=g.repo_id WHERE c.campaign_id=?1 AND c.repo_id=?2 AND g.state='active' AND ({} OR {}))", *review_units::UNIT_NEEDS_WORK, *review_units::GENERATION_NEEDS_IMPACT), params![campaign,repo], |r| r.get(0))?;
 	if ordinary {
 		groups.push(PendingGroup {
 			source: Source::Ordinary,
@@ -84,6 +84,9 @@ pub(crate) fn block_pending(
 	reason: BlockReason, now: i64,
 ) -> Result<()> {
 	if group.source == Source::Ordinary {
+		if let Some(generation) = campaign_generation(tx, repo, campaign)? {
+			review_units::settle_impact_raw(tx, review_units::ImpactExit::CampaignEnd(generation))?;
+		}
 		tx.execute(&format!("UPDATE review_units SET status='deferred',defer_reason=?3 WHERE review_unit_id IN(SELECT u.review_unit_id FROM review_units u JOIN review_generations g ON g.generation_id=u.generation_id JOIN review_campaigns c ON c.generation_id=g.generation_id AND c.repo_id=g.repo_id WHERE c.campaign_id=?1 AND c.repo_id=?2 AND {})", *review_units::UNIT_NEEDS_WORK), params![campaign,repo,reason.as_str()])?;
 		return Ok(());
 	}
@@ -124,6 +127,17 @@ pub(crate) fn block_pending(
 	Ok(())
 }
 
+fn campaign_generation(tx: &Connection, repo: i64, campaign: i64) -> Result<Option<i64>> {
+	Ok(tx
+		.query_row(
+			"SELECT generation_id FROM review_campaigns WHERE campaign_id=?1 AND repo_id=?2",
+			params![campaign, repo],
+			|r| r.get(0),
+		)
+		.optional()?
+		.flatten())
+}
+
 /// Cancellation and deadline preserve unfinished work and all live lease identities.
 pub(crate) fn block_all(
 	tx: &Connection, repo: i64, campaign: i64, reason: BlockReason, now: i64,
@@ -145,6 +159,9 @@ fn block(
 		)
 		.optional()?
 		.ok_or(Error::NotFound(Entity::Campaign, campaign))?;
+	if let Some(generation) = generation {
+		review_units::settle_impact_raw(tx, review_units::ImpactExit::CampaignEnd(generation))?;
+	}
 	let filter = if only_unexplained { " AND block_reason IS NULL" } else { "" };
 	for table in ["lead_drilldown_intents", "finding_verification_intents"] {
 		tx.execute(&format!("UPDATE {table} SET state='blocked',not_before=NULL,block_reason=?3,updated_at=?4 WHERE admission_campaign_id=?1 AND repo_id=?2 AND state!='complete'{filter}"),params![campaign,repo,reason.as_str(),now])?;

@@ -285,3 +285,15 @@ fn startup_rejects_zero_token_budget_with_policy_error() {
 		"startup must explain the invalid review policy: {error}"
 	);
 }
+
+#[test]
+fn the_fresh_review_interval_defaults_to_56_days_and_must_be_positive() {
+	let config: FileConfig = common::file_config("[review]").unwrap();
+	assert_eq!(config.review.resolve().unwrap().fresh_review_interval_seconds, 56 * 86_400);
+	let config: FileConfig =
+		common::file_config("[review]\nfresh_review_interval_seconds = 86400").unwrap();
+	assert_eq!(config.review.resolve().unwrap().fresh_review_interval_seconds, 86_400);
+	let config: FileConfig =
+		common::file_config("[review]\nfresh_review_interval_seconds = 0").unwrap();
+	assert!(config.review.resolve().is_err());
+}

@@ -507,3 +507,104 @@ fn encrypted_reopen_registers_the_same_read_only_coverage_validator() {
 		})
 		.unwrap();
 }
+
+const SUCCESSOR: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+/// Generation 12 succeeds 11 at another commit. Its preparation job 102
+/// carried unit 31 as unit 41, with the result verbatim and the inspected
+/// path now named `moved.rs`.
+fn carried_fixture() -> Db {
+	let db = fixture(false);
+	db.with_conn(|conn| transaction::immediate(conn, |tx| {
+		tx.execute("UPDATE review_generations SET generation_commit_sha=?1,workflow_contract_version=2,profile_version=1,generated_profile=(SELECT generated_profile FROM review_generations WHERE generation_id=11),generated_profile_digest=(SELECT generated_profile_digest FROM review_generations WHERE generation_id=11),generated_profile_source='agent' WHERE generation_id=12",[SUCCESSOR])?;
+		tx.execute("UPDATE jobs SET head_sha=?1,workflow_contract_version=2 WHERE id=102",[SUCCESSOR])?;
+		tx.execute("INSERT INTO generation_manifests(generation_id,format_version,owner_job_id,expected_entry_count,received_entry_count,expected_digest,created_at,sealed_at) VALUES(12,1,102,1,1,zeroblob(32),0,1)",[])?;
+		tx.execute("INSERT INTO generation_inventory(generation_id,path,source_path,raw_path,blob_sha,entry_kind,git_mode,manifest_position,disposition,created_at) VALUES(12,'moved.rs','moved.rs',?1,?2,'tracked',33188,0,'context',0)",params![b"moved.rs".as_slice(),SHA])?;
+		tx.execute("INSERT INTO review_units(review_unit_id,generation_id,client_review_unit_key,title,objective,source_refs,carry_depth,carried_from_review_unit_id,created_by_job_id,created_at,source) VALUES(41,12,'unit','Unit','Review source','[]',1,31,102,1,'agent')",[])?;
+		tx.execute("INSERT INTO review_unit_results(review_unit_id,produced_by_job_id,commit_sha,profile_version,disposition,inspected_refs,result_payload,result_digest,created_at,source,carried_from_result_id,carry_depth,carry_base_commit_sha,original_created_at,origin_review_unit_id,origin_assignment_epoch,carried_refs)
+			SELECT 41,102,?1,profile_version,disposition,inspected_refs,result_payload,result_digest,1,source,review_unit_result_id,1,commit_sha,created_at,review_unit_id,0,'[{\"path\":\"moved.rs\"}]' FROM review_unit_results WHERE review_unit_id=31",[SUCCESSOR])?;
+		Ok(())
+	})).unwrap();
+	db
+}
+fn unit_covered(conn: &Connection, unit: i64) -> Result<bool> {
+	Ok(conn.query_row(&format!("SELECT {} FROM review_units u JOIN review_generations g USING(generation_id) WHERE u.review_unit_id=?1",review_units::UNIT_COVERED),[unit],|r|r.get(0))?)
+}
+
+#[test]
+fn a_carried_result_covers_its_unit_against_its_origin() {
+	carried_fixture()
+		.with_conn(|conn| {
+			assert!(unit_covered(conn, 41)?, "the verbatim payload names the origin unit");
+			assert!(unit_covered(conn, 31)?, "the origin keeps its own coverage");
+			let rollup = generations::coverage_rollup(&crate::test_support::scope(conn, 1), 12)?;
+			assert_eq!((rollup.missing_results, rollup.needs_follow_up), (0, 0));
+			Ok(())
+		})
+		.unwrap();
+}
+
+#[test]
+fn a_carried_result_covers_nothing_once_its_origin_or_provenance_is_wrong() {
+	for damage in [
+		"UPDATE review_unit_results SET origin_review_unit_id=NULL WHERE review_unit_id=41",
+		"UPDATE review_unit_results SET origin_review_unit_id=41 WHERE review_unit_id=41",
+		"UPDATE review_unit_results SET origin_assignment_epoch=1 WHERE review_unit_id=41",
+		"UPDATE review_unit_results SET origin_assignment_epoch=NULL WHERE review_unit_id=41",
+		"UPDATE review_unit_results SET carried_refs='[{\"path\":\"cafe\u{301}.rs\"}]' WHERE review_unit_id=41",
+		"UPDATE review_unit_results SET carried_refs=NULL WHERE review_unit_id=41",
+		"UPDATE review_units SET assignment_epoch=1 WHERE review_unit_id=41",
+		"UPDATE review_units SET created_by_job_id=101 WHERE review_unit_id=41",
+		"UPDATE review_unit_results SET produced_by_job_id=101 WHERE review_unit_id=41",
+	] {
+		carried_fixture()
+			.with_conn(|conn| {
+				conn.execute_batch(damage)?;
+				assert!(!unit_covered(conn, 41)?, "{damage}");
+				Ok(())
+			})
+			.unwrap();
+	}
+}
+
+#[test]
+fn an_ordinary_result_with_carry_columns_is_judged_as_carried() {
+	fixture(false)
+		.with_conn(|conn| {
+			assert!(unit_covered(conn, 31)?);
+			conn.execute("UPDATE review_unit_results SET carried_refs='[]' WHERE review_unit_id=31", [])?;
+			assert!(unit_covered(conn, 31)?, "carried refs alone do not make a result carried");
+			conn.execute(
+				"UPDATE review_unit_results SET origin_review_unit_id=31,origin_assignment_epoch=0 WHERE review_unit_id=31",
+				[],
+			)?;
+			assert!(!unit_covered(conn, 31)?, "a carried result was not produced by the unit's creator");
+			Ok(())
+		})
+		.unwrap();
+}
+
+#[test]
+fn carried_result_rows_pass_the_stored_row_validator_and_evidence_reads() {
+	carried_fixture()
+		.with_conn(|conn| {
+			review_unit_results::validate_stored_rows(conn)?;
+			let evidence = review_unit_results::list_evidence(&crate::test_support::scope(conn, 1), 41)?;
+			assert_eq!(evidence.len(), 1);
+			assert_eq!(evidence[0].carry.origin_unit_id, Some(31));
+			assert!(matches!(&evidence[0].payload, crate::StoredEvidence::Recorded(value) if value.review_unit_id == 31));
+			for damage in [
+				"UPDATE review_unit_results SET origin_review_unit_id=32 WHERE review_unit_id=41",
+				"UPDATE review_unit_results SET origin_assignment_epoch=1 WHERE review_unit_id=41",
+				"UPDATE review_unit_results SET carried_refs=NULL WHERE review_unit_id=41",
+				"UPDATE review_unit_results SET carry_depth=0 WHERE review_unit_id=41",
+			] {
+				let savepoint = conn.unchecked_transaction()?;
+				savepoint.execute_batch(damage)?;
+				assert!(review_unit_results::validate_stored_rows(&savepoint).is_err(), "{damage}");
+				assert!(review_unit_results::list_evidence(&crate::test_support::scope(&savepoint, 1), 41).is_err(), "{damage}");
+				savepoint.rollback()?;
+			}
+			Ok(())
+		})
+		.unwrap();
+}

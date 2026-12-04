@@ -6,12 +6,14 @@ use axum::response::Response;
 use axum::Extension;
 use loupe_core::review_metadata::ReviewCommit;
 use loupe_proto::review_api::{
-	InventoryBatchRequestDecoder, ManifestProgress, PinTargetRequest, PinTargetRequestDecoder,
-	PinTargetResponse, PreparationDeferral, PublishProfileRequestDecoder, PublishedProfile,
-	ReviewProtocol, SealInventoryRequestDecoder, UnsupportedRecipe,
+	BaselineAncestry, InventoryBatchRequestDecoder, ManifestProgress, PinTargetRequest,
+	PinTargetRequestDecoder, PinTargetResponse, PreparationDeferral, PublishProfileRequestDecoder,
+	PublishedProfile, ReviewProtocol, SealInventoryRequestDecoder, SealInventoryResponse,
+	SealOutcome, SuccessorReceipt, UnsupportedRecipe,
 };
 use loupe_provenance::{Agent, Db, Worker};
-use loupe_storage::host_preparation::{self, PinOutcome, PinReplay};
+use loupe_storage::generations::Ancestry;
+use loupe_storage::host_preparation::{self, PinOutcome, PinReplay, SealOutcome as StoredSeal};
 use loupe_storage::terminal_receipt::{Receipt, Reject};
 
 use crate::auth::AuthedWorker;
@@ -50,15 +52,17 @@ fn pin_digest(request: &PinTargetRequest<Worker>) -> Result<[u8; 32]> {
 }
 
 fn deferred(receipt: &Receipt, commit: ReviewCommit<Db>) -> Result<PinTargetResponse<Agent, Db>> {
-	if receipt.terminal_reason.expose() != "unsupported_recipe" {
-		return Err(ApiError::denied());
-	}
+	let reason = match receipt.terminal_reason.expose() {
+		"unsupported_recipe" => UnsupportedRecipe::UnsupportedRecipe,
+		"nothing_to_do" => UnsupportedRecipe::NothingToDo,
+		_ => return Err(ApiError::denied()),
+	};
 	Ok(PinTargetResponse::Deferred {
 		protocol_version: ReviewProtocol,
 		receipt: PreparationDeferral {
 			receipt_id: receipt.receipt_id.try_into().map_err(ApiError::invalid)?,
 			commit_sha: commit,
-			reason: UnsupportedRecipe::UnsupportedRecipe,
+			reason,
 		},
 	})
 }
@@ -78,10 +82,18 @@ pub async fn pin_target(
 			},
 			PinReplay::Reject(Reject::Denied) => {},
 		}
-		match tx.pin_target(&request.commit_sha, &digest, authority::policy)? {
-			PinOutcome::Prepared(scope) => envelope::preparation(scope.preparation_snapshot()?),
-			PinOutcome::Deferred { receipt, commit } => deferred(&receipt, commit),
+		let ancestry = match request.baseline_ancestry {
+			BaselineAncestry::None => None,
+			BaselineAncestry::Descendant => Some(Ancestry::Descendant),
+			BaselineAncestry::NotDescendant => Some(Ancestry::NotDescendant),
+			BaselineAncestry::Unknown => Some(Ancestry::Unknown),
+		};
+		let PinOutcome::Prepared(scope) =
+			tx.pin_target(&request.commit_sha, ancestry, authority::policy)?;
+		if let Some((receipt, commit)) = scope.end_without_work(&digest)? {
+			return deferred(&receipt, commit);
 		}
+		envelope::preparation(scope.preparation_snapshot()?)
 	})
 }
 
@@ -128,9 +140,27 @@ pub async fn seal_inventory(
 	let body = http::body(&headers, body, SEAL_INVENTORY_REQUEST_CAP)?;
 	body.0.as_bytes().validate(SealInventoryRequestDecoder).map_err(ApiError::invalid)?;
 	http::transaction(&state.db, &worker, &headers, job, SEAL_INVENTORY_RESPONSE_CAP, |tx| {
-		let scope = authority::authorize(tx, Phase::Survey, Access::PreparedHost)?
-			.ok_or_else(ApiError::denied)?;
-		Ok(progress(scope.seal_manifest()?))
+		let (manifest, outcome) = match tx.replay_seal()? {
+			Some(replayed) => replayed,
+			None => authority::authorize(tx, Phase::Survey, Access::PreparedHost)?
+				.ok_or_else(ApiError::denied)?
+				.seal_manifest(state.review_policy.carry_change_limit_percent)?,
+		};
+		Ok(SealInventoryResponse {
+			progress: progress(manifest),
+			outcome: match outcome {
+				StoredSeal::Sealed => SealOutcome::Sealed {},
+				StoredSeal::ContinueBootstrap => SealOutcome::ContinueBootstrap {},
+				StoredSeal::SuccessorPrepared { receipt_id, commit } => {
+					SealOutcome::SuccessorPrepared {
+						receipt: SuccessorReceipt {
+							receipt_id: receipt_id.try_into().map_err(ApiError::invalid)?,
+							commit_sha: commit,
+						},
+					}
+				},
+			},
+		})
 	})
 }
 

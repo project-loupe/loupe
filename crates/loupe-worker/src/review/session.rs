@@ -8,7 +8,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use loupe_proto::review_api::PhaseLimitsResponse;
 use loupe_proto::review_drilldown::DrilldownTerminalResponse;
-use loupe_proto::review_lease::{AssignedReviewFinding, AssignedReviewLead, ReviewLimits};
+use loupe_proto::review_lease::{
+	AssignedReviewFinding, AssignedReviewLead, ReviewLimits, ReviewSurveyContext,
+};
 use loupe_proto::review_terminal::SurveyTerminalResponse;
 use loupe_proto::review_verification::VerificationTerminalResponse;
 use loupe_proto::JobCapability;
@@ -41,19 +43,26 @@ pub struct SurveySessionParts {
 
 impl SurveySessionParts {
 	pub fn from_prepared(prepared: &PreparedSurvey, cancel: CancellationToken) -> Self {
-		let assignments = prepared.assignments.as_ref().map_or_else(Vec::new, |batch| {
-			batch
+		let assignments = match (&prepared.context, &prepared.assignments) {
+			(ReviewSurveyContext::Impact { assignments, .. }, _) => assignments
 				.as_slice()
 				.iter()
 				.map(|unit| (i64::from(unit.review_unit_id), unit.assignment_epoch.get()))
-				.collect()
-		});
+				.collect(),
+			(_, Some(batch)) => batch
+				.as_slice()
+				.iter()
+				.map(|unit| (i64::from(unit.review_unit_id), unit.assignment_epoch.get()))
+				.collect(),
+			(_, None) => Vec::new(),
+		};
 		Self {
 			job_id: prepared.job_id,
 			capability: prepared.job_capability.clone(),
 			recipe: match prepared.recipe {
 				SurveyRecipe::Bootstrap => RecipeClass::Bootstrap,
 				SurveyRecipe::ResolveTarget | SurveyRecipe::Ordinary(_) => RecipeClass::Ordinary,
+				SurveyRecipe::Impact => RecipeClass::Impact,
 			},
 			profile_published: prepared.profile_published(),
 			submit_by: at(prepared.limits.submit_by),
@@ -211,6 +220,9 @@ struct State {
 	receipt: Option<SurveyTerminalResponse<Server>>,
 	units_remaining: Option<u32>,
 	leads_remaining: Option<u32>,
+	/// An impact survey's touched units without a classification, as the
+	/// last classification reported.
+	unclassified: Option<u32>,
 }
 
 impl SurveySession {
@@ -291,7 +303,7 @@ impl SurveySession {
 		let known = self.state().epochs.get(&review_unit_id).copied();
 		match self.recipe {
 			RecipeClass::Bootstrap => Some(known.unwrap_or(0)),
-			RecipeClass::Ordinary => known,
+			RecipeClass::Ordinary | RecipeClass::Impact => known,
 		}
 	}
 
@@ -300,6 +312,11 @@ impl SurveySession {
 		if state.epochs.insert(review_unit_id, assignment_epoch).is_none() {
 			state.units_remaining = state.units_remaining.map(|n| n.saturating_sub(1));
 		}
+	}
+
+	/// A classification reported `remaining` touched units unclassified.
+	pub fn record_unclassified(&self, remaining: u32) {
+		self.state().unclassified = Some(remaining);
 	}
 
 	pub fn record_lead_created(&self, lead_id: i64) {
@@ -361,11 +378,18 @@ impl SurveySession {
 		let state = self.state();
 		let count =
 			|value: Option<u32>| value.map_or_else(|| "unknown".to_owned(), |n| n.to_string());
-		let capacity = format!(
-			"review units remaining: {}; leads remaining: {}",
-			count(state.units_remaining),
-			count(state.leads_remaining),
-		);
+		let capacity = match self.recipe {
+			RecipeClass::Impact => format!(
+				"review units remaining: {}; unclassified touched units: {}",
+				count(state.units_remaining),
+				count(state.unclassified),
+			),
+			RecipeClass::Bootstrap | RecipeClass::Ordinary => format!(
+				"review units remaining: {}; leads remaining: {}",
+				count(state.units_remaining),
+				count(state.leads_remaining),
+			),
+		};
 		self.phase.status_line(now, Some(&capacity))
 	}
 }

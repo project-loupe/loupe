@@ -9,7 +9,10 @@ pub use router_fixture::{leased_heartbeat, request_route, RequestCase, RequestOb
 pub use crate::ingress::jobs::fuzz::{
 	review_request, worker_request, worker_value, ReviewDecoder, WorkerRequest, WorkerValue,
 };
-pub use crate::ingress::query::fuzz::{job_query, operator_search, worker_search};
+pub use crate::ingress::query::fuzz::{
+	job_query, operator_search, review_candidates, review_carried_units, review_changed_paths,
+	worker_search,
+};
 pub use crate::ingress::registry::fuzz::{
 	operator_request, operator_value, reset_generation, OperatorRequest, OperatorValue,
 };
@@ -67,6 +70,6 @@ pub fn legacy_clone_url(url: &str) -> Option<(String, String, String)> {
 }
 
 pub use crate::review::authority::support::{
-	supported as review_recipe_supported, Access, CampaignRecipe, GenerationFacts, GenerationState,
-	RecipeKind, SupportFacts,
+	supported as review_recipe_supported, Access, CampaignRecipe, CarryBasis, GenerationFacts,
+	GenerationState, RecipeKind, SupportFacts,
 };

@@ -1,15 +1,25 @@
 # Protocol 4 rollout
 
 Protocol 4 changes the HTTP wire version of loupe-server, loupe-worker,
-loupectl and loupe-web. Request and response shapes are the same as in
-protocol 3. The clients require an exact protocol version and the server
+loupectl and loupe-web and adds the shapes for successor generations: the
+`resolve_target` lease names a baseline and an optional pinned target; the pin
+request reports `baseline_ancestry`; a prepared pin response may mark a
+successor (`upload` or `continue_bootstrap`) and a pin deferral may give the
+reason `nothing_to_do`; the seal response carries an outcome (`sealed`,
+`continue_bootstrap`, `successor_prepared` with its receipt); a survey lease
+may have recipe `impact`; and impact surveys get keyed classify and reopen
+checkpoints and changed-path and carried-unit listings. Repository
+registration, update and listing carry `fresh_review_interval_seconds` and
+`last_fresh_review_at`. Legacy request and response shapes are unchanged. The
+clients require an exact protocol version and the server
 refuses a version 3 peer, so all of them must be updated together. There is no
 protocol-3/4 compatibility window.
 
 The rollout enables no review phase and opens no campaign. Production triggers
 remain legacy, and the review phase advertisements and gates described in the
 [protocol-3 runbook](upgrading-protocol-v3.md) are unchanged. The version of
-the agent-facing MCP tool catalogs is separate and does not change.
+the agent-facing MCP tool catalogs is separate and does not change; the impact
+survey's tools form a catalog of their own.
 
 Protocol 4 pairs with the
 [schema-v8 upgrade](upgrading-schema-v8.md). Perform both in the same stop.

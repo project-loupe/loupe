@@ -7,7 +7,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 
 use crate::admission::{self, Charged, WorkClass};
 use crate::admission_policy::CampaignPolicyV2;
-use crate::scheduler::Band;
+use crate::scheduler::{Band, SurveyRecipe};
 use crate::{campaigns, review_intents, Conflict, Entity, Error, Result};
 
 /// The bounded projection routes rejection only. Acceptance still reads and
@@ -31,7 +31,7 @@ pub(super) struct NewJob<'a> {
 	pub(super) continuation: Option<i64>,
 	pub(super) lead: Option<i64>,
 	pub(super) finding: Option<i64>,
-	pub(super) survey_recipe: &'a str,
+	pub(super) survey_recipe: SurveyRecipe,
 }
 
 pub(super) fn insert_job(
@@ -40,7 +40,7 @@ pub(super) fn insert_job(
 ) -> Result<i64> {
 	let NewJob { kind, band, score, parent, continuation, lead, finding, survey_recipe } = *new;
 	let recipe = if *kind == JobKind::Survey {
-		serde_json::json!({"version":1,"phase":"survey","recipe":survey_recipe,"assignment_key":"ordinary"})
+		serde_json::json!({"version":1,"phase":"survey","recipe":survey_recipe.as_str(),"assignment_key":"ordinary"})
 	} else {
 		serde_json::json!({"version":1,"phase":kind.as_str()})
 	};
@@ -75,20 +75,27 @@ pub(crate) fn create_preparation(
 		match context {
 			Some((state, _)) if state == "active" => {
 				if campaign.recipe == campaigns::Recipe::Bootstrap {
-					"coverage"
+					SurveyRecipe::Coverage
 				} else {
-					"incremental"
+					SurveyRecipe::Incremental
 				}
 			},
 			Some((state, None))
 				if state == "building" && campaign.recipe == campaigns::Recipe::Bootstrap =>
 			{
-				"bootstrap"
+				SurveyRecipe::Bootstrap
+			},
+			Some((state, Some(_)))
+				if state == "building" && campaign.recipe == campaigns::Recipe::Incremental =>
+			{
+				SurveyRecipe::PrepareSuccessor
 			},
 			_ => return Err(Error::Conflict(Conflict::GenerationState)),
 		}
+	} else if campaign.recipe == campaigns::Recipe::Bootstrap {
+		SurveyRecipe::Bootstrap
 	} else {
-		campaign.recipe.as_str()
+		SurveyRecipe::Incremental
 	};
 	admission::initialize_raw(tx, scope.repo_id, campaign_id)?;
 	let id = insert_job(
@@ -107,7 +114,7 @@ pub(crate) fn create_preparation(
 		},
 		now,
 	)?;
-	if campaign.generation_id.is_some() && recipe != "bootstrap" {
+	if campaign.generation_id.is_some() && !recipe.hosts_preparation() {
 		// Reuse the already published seal/profile; never create or republish it.
 		review_intents::job_context(tx, scope.repo_id, id)?;
 	}

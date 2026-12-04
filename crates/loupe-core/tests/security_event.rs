@@ -100,6 +100,10 @@ fn allowed_operation(value: Operation) {
 		| Operation::McpSubmitSiblingLead
 		| Operation::McpFinalizeDrilldown
 		| Operation::McpFinalizeVerification
+		| Operation::McpClassifyReviewUnit
+		| Operation::McpListCarriedReviewUnits
+		| Operation::McpReopenCarriedReviewUnit
+		| Operation::McpListChangedPaths
 		| Operation::PinTarget
 		| Operation::UploadInventory
 		| Operation::SealInventory => {},
@@ -133,6 +137,10 @@ fn operation_spellings_are_closed_and_exhaustive() {
 		(Operation::McpSubmitSiblingLead, "mcp_submit_sibling_lead"),
 		(Operation::McpFinalizeDrilldown, "mcp_finalize_drilldown"),
 		(Operation::McpFinalizeVerification, "mcp_finalize_verification"),
+		(Operation::McpClassifyReviewUnit, "mcp_classify_review_unit"),
+		(Operation::McpListCarriedReviewUnits, "mcp_list_carried_review_units"),
+		(Operation::McpReopenCarriedReviewUnit, "mcp_reopen_carried_review_unit"),
+		(Operation::McpListChangedPaths, "mcp_list_changed_paths"),
 		(Operation::PinTarget, "pin_target"),
 		(Operation::UploadInventory, "upload_inventory"),
 		(Operation::SealInventory, "seal_inventory"),

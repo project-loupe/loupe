@@ -269,6 +269,10 @@ pub(crate) mod wire {
 		/// may omit this field.
 		#[serde(default, skip_serializing_if = "Option::is_none")]
 		pub reporting: Option<ReportingSummary>,
+		#[serde(default, skip_serializing_if = "Option::is_none")]
+		pub fresh_review_interval_seconds: Option<i64>,
+		#[serde(default, skip_serializing_if = "Option::is_none")]
+		pub last_fresh_review_at: Option<i64>,
 	}
 	#[derive(Debug, Serialize, Deserialize)]
 	#[serde(tag = "kind", rename_all = "snake_case")]

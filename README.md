@@ -588,8 +588,8 @@ compatibility without table changes; published v5/v6 add report identity
 and source metadata. The v7 migration rebuilds review storage and
 requires cleared leases and a verified
 backup (see the [schema-v7 procedure](contrib/upgrading-schema-v7.md));
-v8 adds storage for successor generations that this release does not use
-yet. Do not upgrade a running mixed-version deployment.
+v8 adds storage for successor generations, which review campaigns use to
+carry a review to a later commit. Do not upgrade a running mixed-version deployment.
 
 After the coordinated upgrade, configure the app, then switch repos
 one at a time with `loupectl repo set-github-reporting` (below), or
@@ -751,7 +751,15 @@ loupectl repo update <id> --no-verification          # skip verify; dispatch on 
 loupectl repo update <id> --require-approval         # hold for human sign-off
 loupectl repo update <id> --no-require-approval      # opt out of the approval gate
 loupectl repo update <id> --inherit-approval         # fall back to the server default
+loupectl repo update <id> --fresh-review-interval 2419200   # review afresh every 28 days
+loupectl repo update <id> --inherit-fresh-review-interval   # fall back to [review] fresh_review_interval_seconds
 ```
+
+The fresh-review interval decides how often a review campaign rebuilds a
+repository's review from scratch instead of carrying prior units and
+results to the new commit (see ARCH.md, *Successor generations*).
+`loupectl repo add` accepts `--fresh-review-interval` as well, and
+`repo list --json` reports the interval and `last_fresh_review_at`.
 
 The clone URL and reporting destination are deliberately *not*
 patchable: silently re-pointing where new findings get filed is too

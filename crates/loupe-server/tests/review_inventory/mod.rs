@@ -237,7 +237,12 @@ async fn encrypted_reopen_replays_receipt_without_reapplying_revision() {
 #[tokio::test]
 async fn exact_raw_source_paths_remain_distinct_and_unrepresentable_entries_host_owned() {
 	let f = fixture();
-	post(&f, "pin-target", json!({"protocol_version":4,"commit_sha":SHA})).await;
+	post(
+		&f,
+		"pin-target",
+		json!({"protocol_version":4,"commit_sha":SHA,"baseline_ancestry":"none"}),
+	)
+	.await;
 	let mut entries = vec![
 		"é.rs".as_bytes().to_vec(),
 		"e\u{301}.rs".as_bytes().to_vec(),

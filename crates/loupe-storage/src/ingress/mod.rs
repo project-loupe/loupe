@@ -208,6 +208,28 @@ macro_rules! optional_exit {
 }
 
 db_field!(StoredRevision, revision, BoundedText, RevisionText, admission);
+struct StoredFollowUp;
+impl Validate<&[u8], Db> for StoredFollowUp {
+	type Output = Option<loupe_core::FollowUpNote<Db>>;
+	type Error = Error;
+	fn validate<'v>(
+		self, u: Unvalidated<'v, &[u8]>, mark: Mark<'v, Db>,
+	) -> Result<Self::Output, Error> {
+		#[cfg(test)]
+		tests::observe("db", "StoredFollowUp", u.get());
+		Ok(std::str::from_utf8(u.get())
+			.ok()
+			.and_then(|raw| loupe_core::FollowUpNote::decode(&mark, raw)))
+	}
+}
+/// A campaign's follow-up note; `None` when it is not JSON.
+pub(crate) fn follow_up_note(
+	row: &Row<'_>, index: usize,
+) -> rusqlite::Result<Option<loupe_core::FollowUpNote<Db>>> {
+	column(row, index)?
+		.validate(StoredFollowUp)
+		.map_err(|e| sql_error(index, ReadError::admission(e)))
+}
 optional_exit!(optional_revision, revision, BoundedText<RevisionText, Db>);
 
 db_field!(StoredAudit, audit, BoundedText, AuditName, admission);

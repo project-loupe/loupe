@@ -39,13 +39,15 @@ fn response_overflow_and_callback_error_roll_back_preparation() {
 				Ok(())
 			})
 			.unwrap();
-		let raw = serde_json::json!({"protocol_version":4,"commit_sha":SHA}).to_string();
+		let raw =
+			serde_json::json!({"protocol_version":4,"commit_sha":SHA,"baseline_ancestry":"none"})
+				.to_string();
 		let body = crate::test_support::worker_body(raw.as_bytes());
 		let request =
 			body.0.as_bytes().validate(loupe_proto::review_api::PinTargetRequestDecoder).unwrap();
 		let result = http::transaction(&f.db, &f.worker, &f.headers, 101, 4, |tx| {
 			assert!(matches!(
-				tx.pin_target(&request.commit_sha, &[1; 32], policy)
+				tx.pin_target(&request.commit_sha, None, policy)
 					.expect("fixture pin must succeed before the injected response failure"),
 				loupe_storage::host_preparation::PinOutcome::Prepared(_)
 			));
@@ -81,7 +83,7 @@ fn response_overflow_and_callback_error_roll_back_preparation() {
 			.unwrap();
 		http::transaction(&f.db, &f.worker, &f.headers, 101, 100, |tx| {
 			assert!(matches!(
-				tx.pin_target(&request.commit_sha, &[1; 32], policy)?,
+				tx.pin_target(&request.commit_sha, None, policy)?,
 				loupe_storage::host_preparation::PinOutcome::Prepared(_)
 			));
 			Ok("fits")
@@ -680,4 +682,90 @@ fn pre_generation_support_needs_headless_checkout_of_the_campaign_recipe() {
 	for access in [Access::LeaseControl, Access::PreparedHost, Access::Domain] {
 		assert!(!supported(RecipeKind::Bootstrap, facts(access, false)), "{access:?}");
 	}
+}
+
+#[test]
+fn candidate_admission_agrees_with_recipe_support() {
+	use support::*;
+	let conn = rusqlite::Connection::open_in_memory().unwrap();
+	let sql = format!(
+		"SELECT COALESCE(({}),0)<>0 FROM (SELECT ?1 AS source,?2 AS kind,?3 AS survey_recipe,?4 AS campaign_recipe,
+		 ?5 AS generation_id,?6 AS generation_state,?7 AS predecessor_generation_id,?8 AS carry_basis,
+		 ?9 AS generation_commit_sha,?10 AS target_commit_sha,1 AS ready)",
+		loupe_storage::admission_candidates::RECIPE_ADMITTED
+	);
+	let mut admitted = conn.prepare(&sql).unwrap();
+	let recipes = [
+		(RecipeKind::Bootstrap, 0, "survey", Some("bootstrap")),
+		(RecipeKind::Coverage, 0, "survey", Some("coverage")),
+		(RecipeKind::Incremental, 0, "survey", Some("incremental")),
+		(RecipeKind::PrepareSuccessor, 0, "survey", Some("prepare_successor")),
+		(RecipeKind::Impact, 0, "survey", Some("impact")),
+		(RecipeKind::Reconciliation, 0, "survey", Some("reconciliation")),
+		(RecipeKind::Corroboration, 0, "survey", Some("corroboration")),
+		(RecipeKind::Drilldown, 1, "drilldown", None),
+		(RecipeKind::Verify, 2, "verify", None),
+	];
+	let bases = [
+		None,
+		Some(CarryBasis::FreshRequested),
+		Some(CarryBasis::FreshInterval),
+		Some(CarryBasis::FreshAncestry),
+		Some(CarryBasis::FreshManifest),
+		Some(CarryBasis::FreshSecurityModel),
+		Some(CarryBasis::FreshLimit),
+		Some(CarryBasis::Carried),
+	];
+	let mut generations = vec![None];
+	for state in [GenerationState::Building, GenerationState::Active, GenerationState::Retired] {
+		for predecessor_present in [false, true] {
+			for commits_equal in [false, true] {
+				for basis in bases {
+					generations.push(Some(GenerationFacts {
+						state,
+						predecessor_present,
+						commits_equal,
+						basis,
+					}));
+				}
+			}
+		}
+	}
+	let mut checked = 0;
+	for (recipe, source, kind, survey) in recipes {
+		for campaign in [CampaignRecipe::Bootstrap, CampaignRecipe::Incremental] {
+			for generation in generations.iter().copied() {
+				let facts = SupportFacts {
+					campaign,
+					generation,
+					head_present: false,
+					access: Access::Checkout,
+				};
+				let sql_admits: bool = admitted
+					.query_row(
+						rusqlite::params![
+							source,
+							kind,
+							survey,
+							campaign.as_str(),
+							generation.map(|_| 7),
+							generation.map(|g| g.state.as_str()),
+							generation.and_then(|g| g.predecessor_present.then_some(6)),
+							generation.and_then(|g| g.basis.map(CarryBasis::as_str)),
+							generation.map(|_| SHA),
+							generation.map(|g| if g.commits_equal { SHA } else { "b" }),
+						],
+						|r| r.get(0),
+					)
+					.unwrap();
+				assert_eq!(
+					sql_admits,
+					supported(recipe, facts),
+					"{recipe:?} under {campaign:?} on {generation:?}"
+				);
+				checked += 1;
+			}
+		}
+	}
+	assert_eq!(checked, 9 * 2 * 97);
 }

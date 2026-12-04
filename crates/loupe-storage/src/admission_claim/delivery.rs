@@ -7,7 +7,7 @@ use loupe_core::text::policy::{
 use loupe_core::text::{BoundedText, SourceRef};
 use loupe_core::{JobKind, Severity, WORKFLOW_CONTRACT_VERSION};
 use loupe_provenance::{Agent, Db};
-use rusqlite::{params, Connection, Transaction};
+use rusqlite::{params, Connection, OptionalExtension, Transaction};
 
 use super::validation::{self, invalid, Failure, Planned, Result};
 use super::{CallbackError, RecipeDecision, RecipeInput};
@@ -27,11 +27,14 @@ pub struct PhaseDelivery {
 	pub recipe: RecipeDecision,
 	pub policy: crate::admission_policy::CampaignPolicyV2,
 	pub generation: Option<(i64, ReviewCommit<Db>)>,
+	/// The repository's active generation, named to a preparation job.
+	pub baseline: Option<(i64, ReviewCommit<Db>)>,
 	pub profile: Option<crate::generations::FrozenProfile>,
 	pub subject: PhaseSubject,
 }
 pub enum PhaseSubject {
 	Survey(Vec<AssignedUnit>),
+	Impact(Box<ImpactSubject>),
 	Lead {
 		id: i64,
 		commit: ReviewCommit<Db>,
@@ -46,6 +49,133 @@ pub enum PhaseSubject {
 		details: crate::finding_details::ReviewEvidence,
 	},
 }
+/// A touched unit with what changed about it since its predecessor.
+pub struct ImpactUnit {
+	pub unit: AssignedUnit,
+	pub removed_refs: Vec<SourceRef<Agent>>,
+	pub moved_refs: Vec<(SourceRef<Agent>, SourceRef<Agent>)>,
+	pub dependants: Vec<i64>,
+	pub prior_conclusion: Option<(i64, loupe_core::review_payload::UnitResultDisposition)>,
+}
+/// One path that differs from the predecessor, as repository paths.
+pub struct ImpactPath {
+	pub kind: crate::inventory::PathChangeKind,
+	pub old: Option<loupe_core::text::RepoPath<Agent>>,
+	pub new: Option<loupe_core::text::RepoPath<Agent>>,
+}
+pub struct ImpactSubject {
+	pub predecessor: (i64, ReviewCommit<Db>),
+	pub units: Vec<ImpactUnit>,
+	pub changed_paths: Vec<ImpactPath>,
+	/// More paths changed than listed, or some could not be listed.
+	pub truncated: bool,
+}
+/// At most this many changed paths are named in an impact lease.
+pub const IMPACT_PATHS: usize = 256;
+
+type Refs = crate::source_refs::UnitRefs<Agent>;
+
+fn impact_snapshot<E: From<Error>>(
+	tx: &Connection, repo: i64, job: i64, generation: i64,
+) -> Result<ImpactSubject, E> {
+	let predecessor = tx.query_row(
+		"SELECT p.generation_id,p.generation_commit_sha FROM review_generations g JOIN review_generations p ON p.generation_id=g.predecessor_generation_id AND p.repo_id=g.repo_id WHERE g.generation_id=?1 AND g.repo_id=?2",
+		params![generation, repo],
+		|r| Ok((r.get::<_, i64>(0)?, crate::ingress::profile::commit(r, 1)?)),
+	)?;
+	let mut units = Vec::new();
+	for unit in assignment_snapshot(tx, repo, job, generation)? {
+		let (removed, former, prior): (Option<Refs>, Option<Refs>, Option<(i64, String)>) = tx.query_row(
+			"SELECT u.removed_refs,p.source_refs,
+			 (SELECT r.review_unit_result_id FROM review_unit_results r WHERE r.review_unit_id=p.review_unit_id AND r.invalidated=0 AND r.disposition IN('lead_created','no_lead_found','not_applicable') ORDER BY r.review_unit_result_id DESC LIMIT 1),
+			 (SELECT r.disposition FROM review_unit_results r WHERE r.review_unit_id=p.review_unit_id AND r.invalidated=0 AND r.disposition IN('lead_created','no_lead_found','not_applicable') ORDER BY r.review_unit_result_id DESC LIMIT 1)
+			 FROM review_units u LEFT JOIN review_units p ON p.review_unit_id=u.carried_from_review_unit_id WHERE u.review_unit_id=?1",
+			[unit.id],
+			|r| Ok((crate::ingress::optional_unit_refs(r, 0)?, crate::ingress::optional_unit_refs(r, 1)?, match (r.get::<_, Option<i64>>(2)?, r.get::<_, Option<String>>(3)?) { (Some(id), Some(d)) => Some((id, d)), _ => None })),
+		)?;
+		let removed: Vec<SourceRef<Agent>> =
+			removed.map(|r| r.as_slice().to_vec()).unwrap_or_default();
+		// Surviving refs keep their order: the former refs without the removed
+		// ones line up with the current refs, and a differing path moved.
+		let moved = former
+			.map(|former| {
+				former
+					.as_slice()
+					.iter()
+					.filter(|r| !removed.contains(r))
+					.zip(unit.source_refs.as_slice())
+					.filter(|(old, new)| old.path != new.path)
+					.map(|(old, new)| (old.clone(), new.clone()))
+					.collect()
+			})
+			.unwrap_or_default();
+		let dependants = tx
+			.prepare("SELECT review_unit_id FROM review_units WHERE generation_id=?1 AND status IN('open','deferred') AND EXISTS(SELECT 1 FROM json_each(review_units.depends_on) WHERE value=?2) ORDER BY review_unit_id LIMIT 32")?
+			.query_map(params![generation, unit.id], |r| r.get(0))?
+			.collect::<rusqlite::Result<Vec<i64>>>()?;
+		let prior_conclusion = prior
+			.map(|(id, disposition)| {
+				serde_json::from_value(serde_json::Value::String(disposition))
+					.map(|d| (id, d))
+					.map_err(|_| invalid())
+			})
+			.transpose()?;
+		units.push(ImpactUnit {
+			unit,
+			removed_refs: removed,
+			moved_refs: moved,
+			dependants,
+			prior_conclusion,
+		});
+	}
+	let (changed_paths, _, omitted) = impact_paths_after(tx, repo, generation, -1, IMPACT_PATHS)?;
+	let more: bool = tx.query_row(
+		"SELECT COUNT(*)>?2 FROM generation_path_changes WHERE generation_id=?1",
+		params![generation, IMPACT_PATHS as i64],
+		|r| r.get(0),
+	)?;
+	let truncated = omitted || more;
+	Ok(ImpactSubject { predecessor, units, changed_paths, truncated })
+}
+
+/// Up to `limit` changed paths after position `after`, the last position
+/// read, and whether a path among them could not be listed.
+pub(crate) fn impact_paths_after(
+	tx: &Connection, repo: i64, generation: i64, after: i64, limit: usize,
+) -> crate::Result<(Vec<ImpactPath>, Option<i64>, bool)> {
+	let mut statement = tx.prepare(
+		"SELECT c.kind,o.source_path,n.source_path,c.old_path IS NOT NULL,c.new_path IS NOT NULL,c.position
+		 FROM generation_path_changes c JOIN review_generations g ON g.generation_id=c.generation_id
+		 LEFT JOIN generation_inventory o ON o.generation_id=g.predecessor_generation_id AND o.raw_path=c.old_path AND o.manifest_position IS NOT NULL
+		 LEFT JOIN generation_inventory n ON n.generation_id=c.generation_id AND n.raw_path=c.new_path AND n.manifest_position IS NOT NULL
+		 WHERE c.generation_id=?1 AND g.repo_id=?2 AND c.position>?3 ORDER BY c.position LIMIT ?4",
+	)?;
+	let mut rows = statement.query(params![generation, repo, after, limit as i64])?;
+	let (mut paths, mut last, mut omitted) = (Vec::new(), None, false);
+	while let Some(r) = rows.next()? {
+		last = Some(r.get(5)?);
+		use crate::inventory::PathChangeKind as K;
+		let kind: K = crate::review::parsed(r, 0)?;
+		// A change in place is named by its new path alone.
+		let (names_old, names_new) = match kind {
+			K::Added | K::Changed => (false, true),
+			K::Deleted => (true, false),
+			K::Moved => (true, true),
+		};
+		let old = if names_old { crate::ingress::optional_finding_path(r, 1)? } else { None };
+		let new = if names_new { crate::ingress::optional_finding_path(r, 2)? } else { None };
+		// A side the change names must be a repository path to be listed.
+		if (names_old && (old.is_none() || !r.get::<_, bool>(3)?))
+			|| (names_new && (new.is_none() || !r.get::<_, bool>(4)?))
+		{
+			omitted = true;
+			continue;
+		}
+		paths.push(ImpactPath { kind, old, new });
+	}
+	Ok((paths, last, omitted))
+}
+
 pub(super) fn profile_snapshot(
 	tx: &Connection, repo: i64, generation: i64,
 ) -> crate::Result<Option<crate::generations::FrozenProfile>> {
@@ -128,12 +258,18 @@ pub(super) fn lead_snapshot<E: From<Error>>(
 	else {
 		return Err(Failure::Defect(Reason::CompatibilityPolicy));
 	};
-	crate::inventory::verify_refs_raw(
-		tx,
-		plan.repo,
-		meta.generation_id,
-		evidence.source_refs.as_slice(),
-	)?;
+	// A carried lead's payload names its origin's paths; its current refs
+	// are the ones that must exist in this generation.
+	let carried: Option<crate::source_refs::UnitRefs<Agent>> = tx.query_row(
+		"SELECT carried_source_refs FROM leads WHERE lead_id=?1 AND carry_base_commit_sha IS NOT NULL",
+		[id],
+		|r| crate::ingress::optional_unit_refs(r, 0),
+	).optional()?.flatten();
+	let refs = match &carried {
+		Some(refs) => refs.as_slice(),
+		None => evidence.source_refs.as_slice(),
+	};
+	crate::inventory::verify_refs_raw(tx, plan.repo, meta.generation_id, refs)?;
 	let commit=tx.query_row("SELECT commit_sha FROM leads WHERE lead_id=?1 AND generation_id=?2 AND EXISTS(SELECT 1 FROM review_generations WHERE generation_id=?2 AND repo_id=?3)",params![id,meta.generation_id,plan.repo],|r|crate::ingress::profile::commit(r,0))?;
 	Ok(PhaseSubject::Lead { id, commit, evidence })
 }
@@ -154,20 +290,41 @@ pub(super) fn finding_snapshot<E: From<Error>>(
 	)?;
 	if details.repo_id != plan.repo
 		|| details.workflow_contract_version != WORKFLOW_CONTRACT_VERSION
-		|| details.reviewed_commit_sha.expose() != plan.context.target_commit.expose()
-		|| details.profile_version != i64::from(profile.version.get())
-		|| digest != profile.digest
 	{
 		return Err(invalid());
 	}
-	let refs: Vec<_> = details
-		.evidence
-		.material_locations
-		.as_slice()
-		.iter()
-		.map(|l| SourceRef { path: l.file.clone(), symbol: None })
-		.collect();
-	crate::inventory::verify_refs_raw(tx, plan.repo, generation, &refs)?;
+	// A fresh successor of the same commit publishes the next profile; a finding
+	// reviewed under an earlier profile was reviewed in an earlier generation.
+	if details.reviewed_commit_sha.expose() == plan.context.target_commit.expose()
+		&& details.profile_version == i64::from(profile.version.get())
+	{
+		if digest != profile.digest {
+			return Err(invalid());
+		}
+		let refs: Vec<_> = details
+			.evidence
+			.material_locations
+			.as_slice()
+			.iter()
+			.map(|l| SourceRef { path: l.file.clone(), symbol: None })
+			.collect();
+		crate::inventory::verify_refs_raw(tx, plan.repo, generation, &refs)?;
+	} else {
+		// A finding reviewed in an earlier generation is verified at the
+		// successor's commit, where its locations may have moved or gone.
+		let earlier: Vec<i64> = tx
+			.prepare("SELECT generation_id FROM review_generations WHERE repo_id=?1 AND generation_commit_sha=?2 AND generation_id<>?3")?
+			.query_map(params![plan.repo, details.reviewed_commit_sha.expose(), generation], |r| r.get(0))?
+			.collect::<rusqlite::Result<_>>()?;
+		let mut reviewed_earlier = false;
+		for earlier in earlier {
+			reviewed_earlier |=
+				crate::review_intents::same_or_ancestor(tx, Some(earlier), Some(generation))?;
+		}
+		if !reviewed_earlier {
+			return Err(invalid());
+		}
+	}
 	let (severity, title, description) = tx.query_row(
 		"SELECT severity,title,description,source FROM findings WHERE id=?1 AND repo_id=?2",
 		params![id, plan.repo],
@@ -210,8 +367,20 @@ pub(super) fn snapshot<E: From<Error>>(
 		let profile =
 			plan.generation.map(|id| profile_snapshot(tx, plan.repo, id)).transpose()?.flatten();
 		let subject = match plan.phase {
+			Phase::Survey if plan.recipe == RecipeDecision::Impact => {
+				PhaseSubject::Impact(Box::new(impact_snapshot(
+					tx,
+					plan.repo,
+					job.id,
+					plan.generation.ok_or_else(invalid)?,
+				)?))
+			},
 			Phase::Survey => PhaseSubject::Survey(
-				if plan.recipe == RecipeDecision::Bootstrap || plan.generation.is_none() {
+				if matches!(
+					plan.recipe,
+					RecipeDecision::Bootstrap | RecipeDecision::PrepareSuccessor
+				) || plan.generation.is_none()
+				{
 					Vec::new()
 				} else {
 					assignment_snapshot(
@@ -229,8 +398,21 @@ pub(super) fn snapshot<E: From<Error>>(
 				finding_snapshot(tx, job.target_finding_id.ok_or_else(invalid)?, &plan)?
 			},
 		};
+		let baseline = if plan.recipe == RecipeDecision::PrepareSuccessor
+			|| (plan.recipe == RecipeDecision::Incremental && plan.generation.is_none())
+		{
+			tx.query_row(
+				"SELECT generation_id,generation_commit_sha FROM review_generations WHERE repo_id=?1 AND state='active'",
+				[plan.repo],
+				|r| Ok((r.get(0)?, crate::ingress::profile::commit(r, 1)?)),
+			)
+			.optional()?
+		} else {
+			None
+		};
 		Some(PhaseDelivery {
 			recipe: plan.recipe,
+			baseline,
 			policy: crate::admission::load_policy_raw(tx, plan.repo, plan.campaign)?,
 			generation,
 			profile,

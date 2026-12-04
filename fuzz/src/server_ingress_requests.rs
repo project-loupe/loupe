@@ -1,4 +1,4 @@
-//! Actual six Worker, eight Operator and three query validators. Oracle DTOs
+//! Actual six Worker, eight Operator and six query validators. Oracle DTOs
 //! supply schema compatibility only; exact policies and field outputs are
 //! independently checked. Authentication and collection have separate targets.
 use http::Uri;
@@ -154,6 +154,7 @@ fn operator_expected(kind: usize, body: &[u8]) -> Option<Value> {
 					"scanner_config",
 					"verification_enabled",
 					"require_approval",
+					"fresh_review_interval_seconds",
 				],
 			);
 			if !texts(&value, &["clone_url", "branch"], false) {
@@ -250,6 +251,7 @@ fn closed_diagnostic(reason: &str) -> bool {
 			| "unknown job state; expected any of queued, leased, succeeded, failed, cancelled"
 			| "unknown job kind; expected scan, verify, survey or drilldown"
 			| "limit must be positive"
+			| "invalid_request"
 	) {
 		return true;
 	}
@@ -324,7 +326,65 @@ struct JobsShape {
 	kind: Option<String>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReviewQueryShape {
+	#[serde(default)]
+	query: Option<String>,
+	#[serde(default)]
+	cursor: Option<u64>,
+	#[serde(default)]
+	limit: Option<u8>,
+}
+
+/// The phase query routes: lead candidates (`query`, `limit` 1..=20, default
+/// 10), changed paths (`cursor`, `limit` 1..=100, default 50) and carried
+/// units (`query`, `cursor`, `limit` 1..=20, default 10); cursors fit i64 and
+/// a query string over 8 KiB is refused.
+fn review_query_expected(selector: usize, uri: &Uri) -> Option<Value> {
+	let text = uri.query().unwrap_or_default();
+	if text.len() > 8192 {
+		return None;
+	}
+	let value: ReviewQueryShape = serde_urlencoded::from_str(text).ok()?;
+	let cursor = value.cursor.unwrap_or(0);
+	if cursor > i64::MAX as u64 {
+		return None;
+	}
+	let query = |value: &ReviewQueryShape| {
+		let query = value.query.clone()?;
+		crate::fixtures::text::<loupe_core::review_candidates::QueryPolicy>(&query).ok()?;
+		Some(query)
+	};
+	match selector {
+		17 => {
+			if value.cursor.is_some() {
+				return None;
+			}
+			let limit = value.limit.unwrap_or(10);
+			(1..=20).contains(&limit).then_some(())?;
+			Some(json!({"query":query(&value)?, "limit":limit}))
+		},
+		18 => {
+			if value.query.is_some() {
+				return None;
+			}
+			let limit = value.limit.unwrap_or(50);
+			(1..=100).contains(&limit).then_some(())?;
+			Some(json!({"cursor":cursor, "limit":limit}))
+		},
+		_ => {
+			let limit = value.limit.unwrap_or(10);
+			(1..=20).contains(&limit).then_some(())?;
+			Some(json!({"query":query(&value)?, "cursor":cursor, "limit":limit}))
+		},
+	}
+}
+
 fn query_expected(selector: usize, uri: &Uri) -> Option<Value> {
+	if selector >= 17 {
+		return review_query_expected(selector, uri);
+	}
 	let text = uri.query().unwrap_or_default();
 	if selector < 16 {
 		let value: SearchShape = serde_urlencoded::from_str(text).ok()?;
@@ -374,7 +434,10 @@ fn check(selector: usize, body: &[u8]) -> Vec<CarriedSpan> {
 		let result = match selector {
 			14 => actual::worker_search(&uri),
 			15 => actual::operator_search(&uri),
-			_ => actual::job_query(&uri),
+			16 => actual::job_query(&uri),
+			17 => actual::review_candidates(&uri),
+			18 => actual::review_changed_paths(&uri),
+			_ => actual::review_carried_units(&uri),
 		};
 		compare(result, query_expected(selector, &uri), selector);
 	}
@@ -523,7 +586,7 @@ pub fn do_test(data: &[u8]) {
 	if body.len() > RAW_LIMIT {
 		return;
 	}
-	check(usize::from(selector) % 17, body);
+	check(usize::from(selector) % 20, body);
 }
 
 pub fn server_ingress_requests_test<Out: test_logger::Output>(data: &[u8], _out: Out) {

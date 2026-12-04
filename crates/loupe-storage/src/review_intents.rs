@@ -297,6 +297,55 @@ fn insert_initial(
 	Ok(())
 }
 
+pub fn rebind_verification(
+	scope: &RepoScope<'_>, generation: i64, campaign: i64, now: i64,
+) -> Result<u64> {
+	scope.require_operator()?;
+	rebind_verification_raw(scope.conn, scope.repo_id, generation, campaign, now)
+}
+
+/// Rebinds every unfinished verification intent of the repository to its
+/// newly active generation and the campaign that activated it, as a new
+/// revision. An intent whose job is still live keeps its binding. Intents
+/// that waited on a lifecycle event or on a successor become pending, and a
+/// continuation that waited on a successor continues as source analysis;
+/// intents waiting on proof infrastructure or an external dependency stay
+/// blocked. Returns the number rebound.
+pub(crate) fn rebind_verification_raw(
+	tx: &Connection, repo: i64, generation: i64, campaign: i64, now: i64,
+) -> Result<u64> {
+	let active: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM review_generations g JOIN review_campaigns c ON c.generation_id=g.generation_id AND c.repo_id=g.repo_id WHERE g.generation_id=?1 AND g.repo_id=?2 AND g.state='active' AND c.campaign_id=?3 AND c.state='active' AND g.generated_profile_digest IS NOT NULL)",params![generation,repo,campaign],|r|r.get(0))?;
+	if !active {
+		return Err(Error::Conflict(Conflict::GenerationState));
+	}
+	let waiting = "block_reason IN('awaiting_proof_infrastructure','external_dependency')";
+	Ok(tx.execute(&format!("UPDATE finding_verification_intents SET generation_id=g.generation_id,source_commit_sha=g.generation_commit_sha,
+		 profile_version=g.profile_version,profile_digest=g.generated_profile_digest,admission_campaign_id=?3,
+		 intent_revision=intent_revision+1,admitted_job_id=NULL,
+		 state=CASE WHEN {waiting} THEN 'blocked' ELSE 'pending' END,
+		 block_reason=CASE WHEN {waiting} THEN block_reason END,
+		 not_before=CASE WHEN finding_verification_intents.state='pending' THEN not_before END,
+		 continuation_class=CASE WHEN continuation_class='requires_successor' THEN 'source_analysis_remaining' ELSE continuation_class END,
+		 updated_at=?4
+		 FROM review_generations g WHERE g.generation_id=?1 AND g.repo_id=?2 AND finding_verification_intents.repo_id=?2
+		 AND finding_verification_intents.state<>'complete'
+		 AND NOT EXISTS(SELECT 1 FROM jobs j WHERE j.id=finding_verification_intents.admitted_job_id AND j.state IN('queued','leased'))"),
+		params![generation,repo,campaign,now])? as u64)
+}
+
+/// Whether `ancestor` is `generation` or one of its predecessors.
+pub(crate) fn same_or_ancestor(
+	tx: &Connection, ancestor: Option<i64>, generation: Option<i64>,
+) -> Result<bool> {
+	if ancestor == generation {
+		return Ok(true);
+	}
+	let (Some(ancestor), Some(generation)) = (ancestor, generation) else { return Ok(false) };
+	Ok(tx.query_row("WITH RECURSIVE chain(id,repo) AS (SELECT predecessor_generation_id,repo_id FROM review_generations WHERE generation_id=?2
+		 UNION SELECT g.predecessor_generation_id,g.repo_id FROM review_generations g JOIN chain ON g.generation_id=chain.id AND g.repo_id=chain.repo)
+		 SELECT EXISTS(SELECT 1 FROM chain WHERE id=?1)",params![ancestor,generation],|r|r.get(0))?)
+}
+
 /// Subject eligibility shared by fresh admission and pre-claim validation.
 /// A due timestamp does not change the accepted continuation class.
 pub(crate) fn pending_subject_eligible(tx: &Connection, intent: &Intent) -> Result<bool> {
@@ -476,7 +525,9 @@ pub(crate) fn block_job_work_raw(
 	for table in ["lead_drilldown_intents", "finding_verification_intents"] {
 		tx.execute(&format!("UPDATE {table} SET state='blocked',not_before=NULL,block_reason=?2,updated_at=?3 WHERE admitted_job_id=?1 AND state='admitted'"),params![job_id,reason.as_str(),now])?;
 	}
-	unit_holds::block_job_work(tx, repo, job_id, reason, now)
+	unit_holds::block_job_work(tx, repo, job_id, reason, now)?;
+	crate::review_units::settle_impact_raw(tx, crate::review_units::ImpactExit::JobEnd(job_id))?;
+	Ok(())
 }
 
 #[cfg(test)]

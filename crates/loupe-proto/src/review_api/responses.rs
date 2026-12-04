@@ -9,7 +9,8 @@ use serde_json::value::RawValue;
 
 use super::{
 	CandidatesResponse, ManifestProgress, PhaseLimitsResponse, PinTargetResponse,
-	PreparationDeferral, PublishedProfile, ReviewProtocol, UnsupportedRecipe,
+	PreparationDeferral, PublishedProfile, ReviewProtocol, SealInventoryResponse, SealOutcome,
+	SuccessorMode, SuccessorPreparation, SuccessorReceipt, UnsupportedRecipe,
 };
 use crate::review_lease::decode::{self as lease, View};
 use crate::review_lease::{LeaseList, ReviewId};
@@ -50,6 +51,97 @@ impl Validate<&[u8], Server> for ManifestProgressDecoder {
 			received_entry_count: wire.received_entry_count,
 			received_canonical_bytes: wire.received_canonical_bytes,
 			sealed: wire.sealed,
+		};
+		exact(u.get(), value)
+	}
+}
+
+/// Decode a `seal-inventory` response.
+pub struct SealInventoryResponseDecoder;
+impl Validate<&[u8], Server> for SealInventoryResponseDecoder {
+	type Output = SealInventoryResponse<Server>;
+	type Error = Error;
+	fn validate<'v>(
+		self, u: Unvalidated<'v, &[u8]>, mark: Mark<'v, Server>,
+	) -> Result<Self::Output, Error> {
+		#[derive(Deserialize)]
+		#[serde(deny_unknown_fields)]
+		struct Wire<'a> {
+			protocol_version: ReviewProtocol,
+			expected_entry_count: u64,
+			#[serde(borrow)]
+			expected_digest: &'a RawValue,
+			received_entry_count: u64,
+			received_canonical_bytes: u64,
+			sealed: bool,
+			#[serde(borrow)]
+			outcome: &'a RawValue,
+		}
+		#[derive(Clone, Copy, Serialize)]
+		#[serde(rename_all = "snake_case")]
+		enum Kind {
+			Sealed,
+			ContinueBootstrap,
+			SuccessorPrepared,
+		}
+		loupe_core::closed_string_enum!(Kind { Sealed, ContinueBootstrap, SuccessorPrepared });
+		#[derive(Deserialize)]
+		struct Tag<'a> {
+			#[serde(borrow)]
+			kind: &'a RawValue,
+		}
+		#[derive(Deserialize)]
+		#[serde(deny_unknown_fields)]
+		struct Bare {
+			#[serde(rename = "kind")]
+			_kind: Kind,
+		}
+		#[derive(Deserialize)]
+		#[serde(deny_unknown_fields)]
+		struct Prepared<'a> {
+			#[serde(rename = "kind")]
+			_kind: Kind,
+			#[serde(borrow)]
+			receipt: Receipt<'a>,
+		}
+		#[derive(Deserialize)]
+		#[serde(deny_unknown_fields)]
+		struct Receipt<'a> {
+			receipt_id: ReviewId,
+			#[serde(borrow)]
+			commit_sha: &'a RawValue,
+		}
+		let wire: Wire<'_> = serde_json::from_slice(u.get())?;
+		let tag: Tag<'_> = serde_json::from_str(wire.outcome.get())?;
+		let outcome = match closed::<Kind>(tag.kind)? {
+			kind @ (Kind::Sealed | Kind::ContinueBootstrap) => {
+				let _: Bare = serde_json::from_str(wire.outcome.get())?;
+				if matches!(kind, Kind::Sealed) {
+					SealOutcome::Sealed {}
+				} else {
+					SealOutcome::ContinueBootstrap {}
+				}
+			},
+			Kind::SuccessorPrepared => {
+				let prepared: Prepared<'_> = serde_json::from_str(wire.outcome.get())?;
+				SealOutcome::SuccessorPrepared {
+					receipt: SuccessorReceipt {
+						receipt_id: prepared.receipt.receipt_id,
+						commit_sha: metadata(&mark, prepared.receipt.commit_sha)?,
+					},
+				}
+			},
+		};
+		let value = SealInventoryResponse {
+			progress: ManifestProgress {
+				protocol_version: wire.protocol_version,
+				expected_entry_count: wire.expected_entry_count,
+				expected_digest: metadata(&mark, wire.expected_digest)?,
+				received_entry_count: wire.received_entry_count,
+				received_canonical_bytes: wire.received_canonical_bytes,
+				sealed: wire.sealed,
+			},
+			outcome,
 		};
 		exact(u.get(), value)
 	}
@@ -114,8 +206,28 @@ impl ValidateCarrying<&[u8], Server> for PinTargetResponseDecoder {
 					profile: Option<&'a RawValue>,
 					#[serde(borrow, deserialize_with = "present")]
 					assignments: Option<&'a RawValue>,
+					#[serde(borrow, deserialize_with = "present")]
+					successor: Option<&'a RawValue>,
+				}
+				#[derive(Deserialize)]
+				#[serde(deny_unknown_fields)]
+				struct Successor<'a> {
+					#[serde(borrow)]
+					predecessor: &'a RawValue,
+					#[serde(borrow)]
+					mode: &'a RawValue,
 				}
 				let wire: Wire<'_> = serde_json::from_slice(u.get())?;
+				let successor = wire
+					.successor
+					.map(|raw| {
+						let successor: Successor<'_> = serde_json::from_str(raw.get())?;
+						Ok::<_, Error>(SuccessorPreparation {
+							predecessor: lease::generation(&u, successor.predecessor)?,
+							mode: closed::<SuccessorMode>(successor.mode)?,
+						})
+					})
+					.transpose()?;
 				PinTargetResponse::Prepared {
 					protocol_version: wire.protocol_version,
 					generation: lease::generation(&u, wire.generation)?,
@@ -124,6 +236,7 @@ impl ValidateCarrying<&[u8], Server> for PinTargetResponseDecoder {
 						.assignments
 						.map(|raw| lease::assignments(&u, raw))
 						.transpose()?,
+					successor,
 				}
 			},
 			Outcome::Deferred => {

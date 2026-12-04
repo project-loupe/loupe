@@ -107,7 +107,7 @@ pub fn get(scope: &crate::scope::RepoScope<'_>, job: i64) -> Result<Option<Recei
 		)
 		.optional()?)
 }
-pub(crate) fn get_raw(conn: &Connection, job: i64) -> Result<Option<Receipt>> {
+pub(crate) fn get_raw(conn: &rusqlite::Connection, job: i64) -> Result<Option<Receipt>> {
 	Ok(conn
 		.query_row(
 			&format!("SELECT {COLUMNS} FROM job_terminal_receipts WHERE job_id=?1"),

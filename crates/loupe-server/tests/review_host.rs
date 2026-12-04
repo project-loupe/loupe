@@ -109,6 +109,7 @@ fn fixture() -> Fixture {
 				)),
 				base_sha: None,
 				kind_hint: campaign::KindHint::Incremental,
+				fresh: false,
 			},
 			&ReviewPolicy::default(),
 			now(),
@@ -190,11 +191,16 @@ fn entries() -> Vec<ManifestEntry> {
 }
 
 fn chunk(all: &[ManifestEntry], start: usize, end: usize) -> Value {
+	chunk_at(all, start, end, 0xaa)
+}
+
+/// A chunk of the manifest of the commit whose id repeats `commit`.
+fn chunk_at(all: &[ManifestEntry], start: usize, end: usize, commit: u8) -> Value {
 	// Pin the canonical v1 manifest byte layout independently of ManifestHasher.
 	let mut digest = blake3::Hasher::new();
 	digest.update(b"loupe.inventory.v1\0");
 	digest.update(&[20]);
-	digest.update(&[0xaa; 20]);
+	digest.update(&[commit; 20]);
 	digest.update(&(all.len() as u64).to_be_bytes());
 	for entry in all {
 		digest.update(&(entry.raw_path.len() as u32).to_be_bytes());
@@ -210,7 +216,12 @@ fn chunk(all: &[ManifestEntry], start: usize, end: usize) -> Value {
 }
 
 async fn prepare(f: &Fixture) -> i64 {
-	let pin = post(f, "pin-target", json!({"protocol_version":4,"commit_sha":SHA})).await;
+	let pin = post(
+		f,
+		"pin-target",
+		json!({"protocol_version":4,"commit_sha":SHA,"baseline_ancestry":"none"}),
+	)
+	.await;
 	let entries = entries();
 	post(f, "inventory-batches", chunk(&entries, 0, entries.len())).await;
 	post(f, "seal-inventory", json!({"protocol_version":4})).await;
@@ -221,7 +232,12 @@ async fn prepare(f: &Fixture) -> i64 {
 #[tokio::test]
 async fn bootstrap_manifest_is_complete_resumable_and_immutable() {
 	let f = fixture();
-	let pin = post(&f, "pin-target", json!({"protocol_version":4,"commit_sha":SHA})).await;
+	let pin = post(
+		&f,
+		"pin-target",
+		json!({"protocol_version":4,"commit_sha":SHA,"baseline_ancestry":"none"}),
+	)
+	.await;
 	assert!(pin["profile"].is_null() && pin["assignments"].is_null());
 	let entries = entries();
 	let first = post(&f, "inventory-batches", chunk(&entries, 0, 1)).await;
@@ -239,6 +255,7 @@ async fn bootstrap_manifest_is_complete_resumable_and_immutable() {
 	assert_eq!(last["received_entry_count"], 3);
 	let sealed = post(&f, "seal-inventory", json!({"protocol_version":4})).await;
 	assert_eq!(sealed["sealed"], true);
+	assert_eq!(sealed["outcome"], json!({"kind":"sealed"}));
 	assert_eq!(post(&f, "seal-inventory", json!({"protocol_version":4})).await, sealed);
 	let profile = json!({"protocol_version":4,"profile":{"scope":"crate"}});
 	let published = post(&f, "publish-profile", profile.clone()).await;
@@ -301,17 +318,34 @@ async fn retries_reconfirm_the_frozen_checkout_before_reusing_progress() {
 		StatusCode::FORBIDDEN
 	);
 	assert_eq!(
-		request(&f, f.job, "pin-target", json!({"protocol_version":4,"commit_sha":NEXT_SHA}))
-			.await
-			.0,
+		request(
+			&f,
+			f.job,
+			"pin-target",
+			json!({"protocol_version":4,"commit_sha":NEXT_SHA,"baseline_ancestry":"none"})
+		)
+		.await
+		.0,
 		StatusCode::CONFLICT
 	);
-	post(&f, "pin-target", json!({"protocol_version":4,"commit_sha":SHA})).await;
+	post(
+		&f,
+		"pin-target",
+		json!({"protocol_version":4,"commit_sha":SHA,"baseline_ancestry":"none"}),
+	)
+	.await;
 	post(&f, "seal-inventory", json!({"protocol_version":4})).await;
 	post(&f, "publish-profile", json!({"protocol_version":4,"profile":{"scope":"crate"}})).await;
 	f.token = old_token;
 	assert_eq!(
-		request(&f, f.job, "pin-target", json!({"protocol_version":4,"commit_sha":SHA})).await.0,
+		request(
+			&f,
+			f.job,
+			"pin-target",
+			json!({"protocol_version":4,"commit_sha":SHA,"baseline_ancestry":"none"})
+		)
+		.await
+		.0,
 		StatusCode::FORBIDDEN
 	);
 }
@@ -345,6 +379,7 @@ fn follow_up(f: &mut Fixture, generation: i64) {
 				)),
 				base_sha: Some(&common::marked::operator::text(SHA)),
 				kind_hint: campaign::KindHint::Incremental,
+				fresh: false,
 			},
 			&ReviewPolicy::default(),
 			now(),
@@ -380,7 +415,12 @@ async fn post_pin_ordinary_assignment_is_initialized_once_even_when_empty() {
 	let mut f = fixture();
 	let generation = prepare(&f).await;
 	follow_up(&mut f, generation);
-	let pin = post(&f, "pin-target", json!({"protocol_version":4,"commit_sha":SHA})).await;
+	let pin = post(
+		&f,
+		"pin-target",
+		json!({"protocol_version":4,"commit_sha":SHA,"baseline_ancestry":"none"}),
+	)
+	.await;
 	assert_eq!(pin["assignments"], json!([]));
 	assert_eq!(pin["profile"]["profile"]["scope"], "crate");
 	f.offline.external_corruption(|conn| {
@@ -389,7 +429,12 @@ async fn post_pin_ordinary_assignment_is_initialized_once_even_when_empty() {
 		Ok(())
 	}).unwrap();
 	assert_eq!(
-		post(&f, "pin-target", json!({"protocol_version":4,"commit_sha":SHA})).await["assignments"],
+		post(
+			&f,
+			"pin-target",
+			json!({"protocol_version":4,"commit_sha":SHA,"baseline_ancestry":"none"})
+		)
+		.await["assignments"],
 		json!([])
 	);
 	assert_eq!(
@@ -402,59 +447,484 @@ async fn post_pin_ordinary_assignment_is_initialized_once_even_when_empty() {
 	);
 }
 
+fn generation_row(f: &Fixture, id: i64) -> (String, Option<i64>, Option<String>, Option<String>) {
+	f.offline
+		.external_corruption(|conn| {
+			Ok(conn.query_row(
+				"SELECT state,predecessor_generation_id,predecessor_ancestry,retired_reason FROM review_generations WHERE generation_id=?1",
+				[id],
+				|r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+			)?)
+		})
+		.unwrap()
+}
+
+fn job_row(f: &Fixture, job: i64) -> (String, String) {
+	f.offline
+		.external_corruption(|conn| {
+			Ok(conn.query_row("SELECT state,recipe FROM jobs WHERE id=?1", [job], |r| {
+				Ok((r.get(0)?, r.get(1)?))
+			})?)
+		})
+		.unwrap()
+}
+
 #[tokio::test]
-async fn successor_deferral_is_receipt_only_and_survives_generation_cleanup() {
+async fn a_changed_commit_pins_a_building_successor_to_prepare() {
 	let mut f = fixture();
 	let generation = prepare(&f).await;
 	follow_up(&mut f, generation);
-	let payload = json!({"protocol_version":4,"commit_sha":NEXT_SHA});
+	let payload =
+		json!({"protocol_version":4,"commit_sha":NEXT_SHA,"baseline_ancestry":"descendant"});
 	let first = post(&f, "pin-target", payload.clone()).await;
-	assert_eq!(first["outcome"], "deferred");
-	assert_eq!(first["receipt"]["reason"], "unsupported_recipe");
+	assert_eq!(first["outcome"], "prepared");
+	assert_eq!(
+		first["successor"],
+		json!({"predecessor":{"generation_id":generation,"commit_sha":SHA},"mode":"upload"})
+	);
+	assert!(first["profile"].is_null() && first["assignments"].is_null());
+	let successor = first["generation"]["generation_id"].as_i64().unwrap();
+	assert_eq!(
+		generation_row(&f, successor),
+		("building".into(), Some(generation), Some("descendant".into()), None)
+	);
+	let (state, recipe) = job_row(&f, f.job);
+	assert_eq!(state, "leased");
+	assert!(recipe.contains("\"recipe\":\"prepare_successor\""), "{recipe}");
+	assert_eq!(post(&f, "pin-target", payload).await, first);
+	let unknown = post(
+		&f,
+		"pin-target",
+		json!({"protocol_version":4,"commit_sha":NEXT_SHA,"baseline_ancestry":"none"}),
+	)
+	.await;
+	assert_eq!(unknown["generation"], first["generation"]);
+	assert_eq!(generation_row(&f, successor).2.as_deref(), Some("unknown"));
+	assert_eq!(
+		request(
+			&f,
+			f.job,
+			"pin-target",
+			json!({"protocol_version":4,"commit_sha":SHA,"baseline_ancestry":"none"})
+		)
+		.await
+		.0,
+		StatusCode::CONFLICT
+	);
+	let entries = entries();
+	post(&f, "inventory-batches", chunk(&entries, 0, 1)).await;
+	let original = f.peer.clone();
+	f.peer = f.other_peer.clone();
+	assert_eq!(
+		request(
+			&f,
+			f.job,
+			"pin-target",
+			json!({"protocol_version":4,"commit_sha":NEXT_SHA,"baseline_ancestry":"none"})
+		)
+		.await
+		.0,
+		StatusCode::FORBIDDEN
+	);
+	f.peer = original;
+}
+
+fn cut_off(f: &mut Fixture) {
 	f.offline
 		.external_corruption(|conn| {
-			let (state, hash, worker): (String, Option<Vec<u8>>, Option<i64>) = conn.query_row(
-				"SELECT state,job_capability_hash,worker_id FROM jobs WHERE id=?1",
-				[f.job],
-				|r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-			)?;
-			assert_eq!(state, "cancelled");
-			assert!(hash.is_none());
-			assert_eq!(worker, Some(f.worker));
-			assert_eq!(
-				conn.query_row(
-					"SELECT COUNT(*) FROM job_terminal_payloads WHERE job_id=?1",
-					[f.job],
-					|r| r.get::<_, i64>(0)
-				)?,
-				0
-			);
 			conn.execute(
-				"DELETE FROM review_generations WHERE generation_commit_sha=?1",
-				[NEXT_SHA],
+				"UPDATE jobs SET state='failed',job_capability_hash=NULL WHERE id=?1",
+				[f.job],
 			)?;
 			Ok(())
 		})
 		.unwrap();
-	assert_eq!(post(&f, "pin-target", payload.clone()).await, first);
+	let (campaign_id, job_id) = common::with_repo(&f.state.db, 1, |scope| {
+		let summary = loupe_storage::campaigns::summarize(scope, f.campaign)?;
+		loupe_storage::campaigns::finish(
+			scope,
+			f.campaign,
+			&summary,
+			&common::marked::operator::text("partial"),
+			now(),
+		)?;
+		let campaign::Opened::Created { campaign_id, job_id } = campaign::open(
+			scope,
+			&campaign::OpenCampaign {
+				trigger: loupe_storage::campaigns::Trigger::Manual,
+				requested_ref: campaign::RequestedRef::Branch(&common::marked::operator::text(
+					"main",
+				)),
+				base_sha: None,
+				kind_hint: campaign::KindHint::Incremental,
+				fresh: false,
+			},
+			&ReviewPolicy::default(),
+			now(),
+		)?
+		else {
+			panic!("new campaign")
+		};
+		Ok((campaign_id, job_id))
+	})
+	.unwrap();
+	f.offline
+		.external_corruption(|conn| {
+			conn.execute(
+				"UPDATE jobs SET state='leased',worker_id=?2,attempts=1,lease_expires_at=?3,
+		 hard_deadline_at=?3,job_capability_hash=?4 WHERE id=?1",
+				params![
+					job_id,
+					f.worker,
+					now() + 3600,
+					blake3::hash(f.token.as_bytes()).as_bytes().as_slice()
+				],
+			)?;
+			Ok(())
+		})
+		.unwrap();
+	f.campaign = campaign_id;
+	f.job = job_id;
+}
+
+#[tokio::test]
+async fn a_cut_off_successor_resumes_on_its_commit_and_is_abandoned_on_another() {
+	let mut f = fixture();
+	let generation = prepare(&f).await;
+	follow_up(&mut f, generation);
+	let pin =
+		|sha: &str| json!({"protocol_version":4,"commit_sha":sha,"baseline_ancestry":"descendant"});
+	let first = post(&f, "pin-target", pin(NEXT_SHA)).await;
+	let successor = first["generation"]["generation_id"].as_i64().unwrap();
+	let entries = entries();
+	post(&f, "inventory-batches", chunk(&entries, 0, 1)).await;
+	cut_off(&mut f);
+	let resumed = post(&f, "pin-target", pin(NEXT_SHA)).await;
+	assert_eq!(resumed["generation"]["generation_id"], successor);
+	assert_eq!(resumed["successor"]["mode"], "upload");
+	let progress = post(&f, "inventory-batches", chunk(&entries, 0, 1)).await;
+	assert_eq!(progress["received_entry_count"], 1, "completed steps are kept");
+	cut_off(&mut f);
+	let other = "cccccccccccccccccccccccccccccccccccccccc";
+	let fresh = post(&f, "pin-target", pin(other)).await;
+	assert_ne!(fresh["generation"]["generation_id"], successor);
+	assert_eq!(generation_row(&f, successor).0, "retired");
+	assert_eq!(generation_row(&f, generation).0, "active");
+}
+
+#[tokio::test]
+async fn a_fresh_campaign_does_not_resume_a_successor_built_without_it() {
+	let mut f = fixture();
+	let generation = prepare(&f).await;
+	follow_up(&mut f, generation);
+	let pin = json!({"protocol_version":4,"commit_sha":NEXT_SHA,"baseline_ancestry":"descendant"});
+	let successor =
+		post(&f, "pin-target", pin.clone()).await["generation"]["generation_id"].as_i64().unwrap();
+	cut_off(&mut f);
+	f.offline
+		.external_corruption(|conn| {
+			conn.execute(
+				"UPDATE review_campaigns SET fresh_reason='requested' WHERE campaign_id=?1",
+				[f.campaign],
+			)?;
+			Ok(())
+		})
+		.unwrap();
+	let fresh = post(&f, "pin-target", pin.clone()).await;
+	let rebuilt = fresh["generation"]["generation_id"].as_i64().unwrap();
+	assert_ne!(rebuilt, successor);
+	assert_eq!(generation_row(&f, successor).0, "retired");
+	cut_off(&mut f);
+	f.offline
+		.external_corruption(|conn| {
+			conn.execute(
+				"UPDATE review_campaigns SET fresh_reason='interval' WHERE campaign_id=?1",
+				[f.campaign],
+			)?;
+			Ok(())
+		})
+		.unwrap();
+	assert_eq!(post(&f, "pin-target", pin).await["generation"]["generation_id"], rebuilt);
+}
+
+fn entry(path: &[u8], object: u8) -> ManifestEntry {
+	ManifestEntry { raw_path: path.to_vec(), git_mode: 0o100644, object_id: [object; 20] }
+}
+
+fn sql<T: rusqlite::types::FromSql>(f: &Fixture, query: &str) -> T {
+	f.offline.external_corruption(|conn| Ok(conn.query_row(query, [], |r| r.get(0))?)).unwrap()
+}
+
+fn set(f: &Fixture, statement: &str) {
+	f.offline
+		.external_corruption(|conn| {
+			conn.execute_batch(statement)?;
+			Ok(())
+		})
+		.unwrap();
+}
+
+/// Prepares the active generation, opens a follow-up and pins `NEXT_SHA`
+/// with `ancestry`, then uploads `next` as the successor's inventory.
+async fn successor_upload(f: &mut Fixture, ancestry: &str, next: &[ManifestEntry]) -> (i64, i64) {
+	let generation = prepare(f).await;
+	follow_up(f, generation);
+	let pin = post(
+		f,
+		"pin-target",
+		json!({"protocol_version":4,"commit_sha":NEXT_SHA,"baseline_ancestry":ancestry}),
+	)
+	.await;
+	post(f, "inventory-batches", chunk_at(next, 0, next.len(), 0xbb)).await;
+	(generation, pin["generation"]["generation_id"].as_i64().unwrap())
+}
+
+#[tokio::test]
+async fn an_unchanged_successor_is_carried_and_ends_its_preparation_at_seal() {
+	let mut f = fixture();
+	let (predecessor, successor) = successor_upload(&mut f, "descendant", &entries()).await;
+	let sealed = post(&f, "seal-inventory", json!({"protocol_version":4})).await;
+	assert_eq!(sealed["sealed"], true);
+	assert_eq!(sealed["outcome"]["kind"], "successor_prepared");
+	assert_eq!(sealed["outcome"]["receipt"]["commit_sha"], NEXT_SHA);
+	assert!(sealed["outcome"]["receipt"]["receipt_id"].as_i64().unwrap() > 0);
+	assert_eq!(post(&f, "seal-inventory", json!({"protocol_version":4})).await, sealed);
+	let job = f.job;
+	assert_eq!(sql::<String>(&f, &format!("SELECT state FROM jobs WHERE id={job}")), "succeeded");
 	assert_eq!(
-		request(&f, f.job, "pin-target", json!({"protocol_version":4,"commit_sha":SHA})).await.0,
-		StatusCode::CONFLICT
+		sql::<String>(
+			&f,
+			&format!("SELECT terminal_reason FROM job_terminal_receipts WHERE job_id={job}")
+		),
+		"successor_prepared"
 	);
+	assert_eq!(generation_row(&f, successor).0, "active");
+	assert_eq!(generation_row(&f, predecessor).0, "retired");
+	assert_eq!(
+		sql::<String>(
+			&f,
+			&format!("SELECT carry_basis FROM review_generations WHERE generation_id={successor}")
+		),
+		"carried"
+	);
+	assert_eq!(
+		sql::<i64>(
+			&f,
+			&format!(
+				"SELECT profile_version FROM review_generations WHERE generation_id={successor}"
+			)
+		),
+		1
+	);
+	let ended = request(
+		&f,
+		f.job,
+		"pin-target",
+		json!({"protocol_version":4,"commit_sha":NEXT_SHA,"baseline_ancestry":"none"}),
+	)
+	.await;
+	assert_eq!(ended.0, StatusCode::CONFLICT, "the ended job answers only its seal");
+	assert_eq!(ended.1["error"]["code"], "terminal_conflict");
+	let original = f.peer.clone();
+	f.peer = f.other_peer.clone();
 	assert_eq!(
 		request(&f, f.job, "seal-inventory", json!({"protocol_version":4})).await.0,
 		StatusCode::FORBIDDEN
 	);
-	let original = f.peer.clone();
-	f.peer = f.other_peer.clone();
-	assert_eq!(request(&f, f.job, "pin-target", payload).await.0, StatusCode::FORBIDDEN);
 	f.peer = original;
+}
+
+async fn fresh_basis(f: &mut Fixture, ancestry: &str, next: &[ManifestEntry]) -> (i64, Value) {
+	let (_, successor) = successor_upload(f, ancestry, next).await;
+	let sealed = post(f, "seal-inventory", json!({"protocol_version":4})).await;
+	assert_eq!(sealed["outcome"], json!({"kind":"continue_bootstrap"}));
+	assert_eq!(post(f, "seal-inventory", json!({"protocol_version":4})).await, sealed);
+	let job = f.job;
+	assert_eq!(sql::<String>(f, &format!("SELECT state FROM jobs WHERE id={job}")), "leased");
+	assert_eq!(
+		sql::<String>(
+			f,
+			&format!("SELECT json_extract(recipe,'$.recipe') FROM jobs WHERE id={job}")
+		),
+		"bootstrap"
+	);
+	assert_eq!(generation_row(f, successor).0, "building");
+	let basis = sql::<String>(
+		f,
+		&format!("SELECT carry_basis FROM review_generations WHERE generation_id={successor}"),
+	);
+	let pin = post(
+		f,
+		"pin-target",
+		json!({"protocol_version":4,"commit_sha":NEXT_SHA,"baseline_ancestry":"descendant"}),
+	)
+	.await;
+	assert_eq!(pin["successor"]["mode"], "continue_bootstrap");
+	assert!(pin["profile"].is_null());
+	(successor, json!(basis))
+}
+
+#[tokio::test]
+async fn ancestry_that_is_not_known_seals_a_fresh_basis() {
+	for ancestry in ["not_descendant", "unknown", "none"] {
+		let mut f = fixture();
+		assert_eq!(fresh_basis(&mut f, ancestry, &entries()).await.1, "fresh_ancestry");
+	}
+}
+
+#[tokio::test]
+async fn a_fresh_campaign_seals_its_reason_as_basis() {
+	for (reason, basis) in [("requested", "fresh_requested"), ("interval", "fresh_interval")] {
+		let mut f = fixture();
+		let generation = prepare(&f).await;
+		follow_up(&mut f, generation);
+		set(
+			&f,
+			&format!(
+				"UPDATE review_campaigns SET fresh_reason='{reason}' WHERE campaign_id={}",
+				f.campaign
+			),
+		);
+		post(
+			&f,
+			"pin-target",
+			json!({"protocol_version":4,"commit_sha":NEXT_SHA,"baseline_ancestry":"descendant"}),
+		)
+		.await;
+		post(&f, "inventory-batches", chunk_at(&entries(), 0, 3, 0xbb)).await;
+		let sealed = post(&f, "seal-inventory", json!({"protocol_version":4})).await;
+		assert_eq!(sealed["outcome"], json!({"kind":"continue_bootstrap"}));
+		assert_eq!(
+			sql::<String>(&f, "SELECT carry_basis FROM review_generations WHERE state='building'"),
+			basis
+		);
+	}
+}
+
+#[tokio::test]
+async fn a_predecessor_without_a_sealed_manifest_seals_a_fresh_basis() {
+	let mut f = fixture();
+	let generation = prepare(&f).await;
+	follow_up(&mut f, generation);
+	set(
+		&f,
+		&format!("UPDATE generation_manifests SET sealed_at=NULL WHERE generation_id={generation}"),
+	);
+	post(
+		&f,
+		"pin-target",
+		json!({"protocol_version":4,"commit_sha":NEXT_SHA,"baseline_ancestry":"descendant"}),
+	)
+	.await;
+	post(&f, "inventory-batches", chunk_at(&entries(), 0, 3, 0xbb)).await;
+	assert_eq!(
+		post(&f, "seal-inventory", json!({"protocol_version":4})).await["outcome"]["kind"],
+		"continue_bootstrap"
+	);
+	assert_eq!(
+		sql::<String>(&f, "SELECT carry_basis FROM review_generations WHERE state='building'"),
+		"fresh_manifest"
+	);
+}
+
+#[tokio::test]
+async fn too_many_changed_paths_seal_a_fresh_basis() {
+	let mut next = entries();
+	next[2].object_id = [0xcc; 20];
+	let mut f = fixture();
+	assert_eq!(fresh_basis(&mut f, "descendant", &next).await.1, "fresh_limit");
+	let mut f = fixture();
+	f.state.review_policy =
+		Arc::new(ReviewPolicy { carry_change_limit_percent: 100, ..ReviewPolicy::default() });
+	let (_, successor) = successor_upload(&mut f, "descendant", &next).await;
+	assert_eq!(
+		post(&f, "seal-inventory", json!({"protocol_version":4})).await["outcome"]["kind"],
+		"successor_prepared",
+		"within a raised limit the same change is carried"
+	);
+	assert_eq!(generation_row(&f, successor).0, "active");
+}
+
+#[tokio::test]
+async fn a_changed_security_model_source_seals_a_fresh_basis() {
+	let mut next = entries();
+	next.push(entry(b"docs/SECURITY.md", 0xdd));
+	next.sort_by(|a, b| a.raw_path.cmp(&b.raw_path));
+	let mut f = fixture();
+	f.state.review_policy =
+		Arc::new(ReviewPolicy { carry_change_limit_percent: 100, ..ReviewPolicy::default() });
+	assert_eq!(fresh_basis(&mut f, "descendant", &next).await.1, "fresh_security_model");
+}
+
+#[tokio::test]
+async fn a_fresh_successor_bootstraps_a_new_profile_and_activates_at_finalize() {
+	for fallback in [true, false] {
+		let mut f = fixture();
+		let predecessor = prepare(&f).await;
+		set(&f, &format!("INSERT INTO leads(generation_id,identity_family,identity_anchor,identity_fingerprint,anchored_payload,anchored_digest,commit_sha,created_at) VALUES({predecessor},'family','anchor',zeroblob(32),'{{}}',zeroblob(32),'{SHA}',0)"));
+		follow_up(&mut f, predecessor);
+		set(&f, "UPDATE registered_repos SET last_fresh_review_at=7 WHERE id=1");
+		if !fallback {
+			set(
+				&f,
+				&format!(
+					"UPDATE review_campaigns SET fresh_reason='requested' WHERE campaign_id={}",
+					f.campaign
+				),
+			);
+		}
+		let pin = post(
+			&f,
+			"pin-target",
+			json!({"protocol_version":4,"commit_sha":NEXT_SHA,"baseline_ancestry":"not_descendant"}),
+		)
+		.await;
+		let successor = pin["generation"]["generation_id"].as_i64().unwrap();
+		post(&f, "inventory-batches", chunk_at(&entries(), 0, 3, 0xbb)).await;
+		assert_eq!(
+			post(&f, "seal-inventory", json!({"protocol_version":4})).await["outcome"]["kind"],
+			"continue_bootstrap"
+		);
+		let profile = json!({"protocol_version":4,"profile":{"scope":"fresh"}});
+		let published = post(&f, "publish-profile", profile.clone()).await;
+		assert_eq!(published["profile_version"], 2, "a fresh profile follows its predecessor's");
+		assert_eq!(post(&f, "publish-profile", profile).await, published);
+		let finished = post(
+			&f,
+			"finalize-survey",
+			json!({"protocol_version":4,"payload":{"version":1,"terminal_reason":"partial",
+				"continuation":"More later","security_model_notes":"none"}}),
+		)
+		.await;
+		assert_eq!(finished["receipt"]["terminal_reason"], "partial", "{finished}");
+		assert_eq!(generation_row(&f, successor).0, "active");
+		assert_eq!(generation_row(&f, predecessor).0, "retired");
+		let carried: (i64, i64) = f
+			.offline
+			.external_corruption(|conn| {
+				Ok(conn.query_row(
+					"SELECT COUNT(*),COALESCE(SUM(needs_revalidation),0) FROM leads WHERE generation_id=?1",
+					[successor],
+					|r| Ok((r.get(0)?, r.get(1)?)),
+				)?)
+			})
+			.unwrap();
+		let fresh_at =
+			sql::<i64>(&f, "SELECT last_fresh_review_at FROM registered_repos WHERE id=1");
+		if fallback {
+			assert_eq!(carried, (1, 1), "a fallback basis carries leads to revalidate");
+			assert_eq!(fresh_at, 7, "a fallback basis does not reset the fresh-review clock");
+		} else {
+			assert_eq!(carried, (0, 0), "a requested fresh review drops leads");
+			assert!(fresh_at > 7, "a requested fresh review resets the clock");
+		}
+	}
 }
 
 #[tokio::test]
 async fn host_routes_require_protocol_and_identical_subject_denials() {
 	let f = fixture();
-	let valid = json!({"protocol_version":4,"commit_sha":SHA});
+	let valid = json!({"protocol_version":4,"commit_sha":SHA,"baseline_ancestry":"none"});
 	let mut missing = Request::post(format!("/v1/jobs/{}/pin-target", f.job))
 		.header(JOB_CAPABILITY_HEADER, &f.token)
 		.header("content-type", "application/json")
@@ -475,7 +945,7 @@ async fn host_routes_require_protocol_and_identical_subject_denials() {
 		})
 		.unwrap();
 	assert_eq!(request(&f, other, "pin-target", valid).await, unknown);
-	let mut extra = json!({"protocol_version":4,"commit_sha":SHA});
+	let mut extra = json!({"protocol_version":4,"commit_sha":SHA,"baseline_ancestry":"none"});
 	extra["generation_id"] = json!(1);
 	assert_eq!(request(&f, f.job, "pin-target", extra).await.0, StatusCode::BAD_REQUEST);
 	assert_eq!(
@@ -505,7 +975,10 @@ async fn phase_protocol_errors_consume_and_respect_worker_request_budgets() {
 			request = request.header(PROTOCOL_VERSION_HEADER, version);
 		}
 		let mut request = request
-			.body(Body::from(json!({"protocol_version":4,"commit_sha":SHA}).to_string()))
+			.body(Body::from(
+				json!({"protocol_version":4,"commit_sha":SHA,"baseline_ancestry":"none"})
+					.to_string(),
+			))
 			.unwrap();
 		request.extensions_mut().insert(peer);
 		request
@@ -518,7 +991,14 @@ async fn phase_protocol_errors_consume_and_respect_worker_request_budgets() {
 		);
 	}
 	assert_eq!(
-		request(&f, f.job, "pin-target", json!({"protocol_version":4,"commit_sha":SHA})).await.0,
+		request(
+			&f,
+			f.job,
+			"pin-target",
+			json!({"protocol_version":4,"commit_sha":SHA,"baseline_ancestry":"none"})
+		)
+		.await
+		.0,
 		StatusCode::TOO_MANY_REQUESTS,
 		"both malformed and missing protocol requests must consume request tokens"
 	);
@@ -557,10 +1037,23 @@ async fn ordinary_pin_returns_exact_epochs_and_does_not_refill_completed_work() 
 		 VALUES(?1,'selected','Selected','Inspect selected work','[]','Check every path',0)",[generation])?;
 		Ok(conn.last_insert_rowid())
 	}).unwrap();
-	let first = post(&f, "pin-target", json!({"protocol_version":4,"commit_sha":SHA})).await;
+	let first = post(
+		&f,
+		"pin-target",
+		json!({"protocol_version":4,"commit_sha":SHA,"baseline_ancestry":"none"}),
+	)
+	.await;
 	assert_eq!(first["assignments"][0]["review_unit_id"], unit);
 	assert_eq!(first["assignments"][0]["assignment_epoch"], 1);
-	assert_eq!(post(&f, "pin-target", json!({"protocol_version":4,"commit_sha":SHA})).await, first);
+	assert_eq!(
+		post(
+			&f,
+			"pin-target",
+			json!({"protocol_version":4,"commit_sha":SHA,"baseline_ancestry":"none"})
+		)
+		.await,
+		first
+	);
 	f.offline.external_corruption(|conn| {
 		conn.execute("UPDATE job_assigned_review_units SET completed=1 WHERE job_id=?1", [f.job])?;
 		conn.execute("INSERT INTO review_units(generation_id,client_review_unit_key,title,objective,source_refs,created_at)
@@ -569,7 +1062,12 @@ async fn ordinary_pin_returns_exact_epochs_and_does_not_refill_completed_work() 
 		Ok(())
 	}).unwrap();
 	assert_eq!(
-		post(&f, "pin-target", json!({"protocol_version":4,"commit_sha":SHA})).await["assignments"],
+		post(
+			&f,
+			"pin-target",
+			json!({"protocol_version":4,"commit_sha":SHA,"baseline_ancestry":"none"})
+		)
+		.await["assignments"],
 		json!([])
 	);
 }
@@ -580,7 +1078,9 @@ async fn host_endpoint_denial_matrix_does_not_reveal_unrelated_jobs() {
 		let mut f = fixture();
 		prepare(&f).await;
 		let payload = match route {
-			"pin-target" => json!({"protocol_version":4,"commit_sha":SHA}),
+			"pin-target" => {
+				json!({"protocol_version":4,"commit_sha":SHA,"baseline_ancestry":"none"})
+			},
 			"inventory-batches" => chunk(&entries(), 0, 3),
 			"publish-profile" => json!({"protocol_version":4,"profile":{"scope":"crate"}}),
 			_ => json!({"protocol_version":4}),
@@ -685,8 +1185,13 @@ async fn ordinary_pin_requires_sealed_manifest_and_published_profile() {
 				Ok(())
 			})
 			.unwrap();
-		let (status, _) =
-			request(&f, f.job, "pin-target", json!({"protocol_version":4,"commit_sha":SHA})).await;
+		let (status, _) = request(
+			&f,
+			f.job,
+			"pin-target",
+			json!({"protocol_version":4,"commit_sha":SHA,"baseline_ancestry":"none"}),
+		)
+		.await;
 		if status != StatusCode::FORBIDDEN {
 			accepted.push(mutation);
 		}
@@ -738,8 +1243,13 @@ async fn assignment_envelopes_reject_foreign_generation_instead_of_disclosing_it
 		tx.execute("INSERT INTO job_assigned_review_units(job_id,review_unit_id,position,assignment_epoch) VALUES(?1,999,0,1)",[f.job])?;
 		Ok(())
 	}).unwrap();
-	let (status, body) =
-		request(&f, f.job, "pin-target", json!({"protocol_version":4,"commit_sha":SHA})).await;
+	let (status, body) = request(
+		&f,
+		f.job,
+		"pin-target",
+		json!({"protocol_version":4,"commit_sha":SHA,"baseline_ancestry":"none"}),
+	)
+	.await;
 	assert_eq!(
 		status,
 		StatusCode::CONFLICT,
@@ -786,7 +1296,10 @@ async fn middleware_and_extractor_errors_obey_the_phase_error_boundary() {
 			.header(PROTOCOL_VERSION_HEADER, version)
 			.header(JOB_CAPABILITY_HEADER, &f.token)
 			.header("content-type", "application/json")
-			.body(Body::from(json!({"protocol_version":4,"commit_sha":SHA}).to_string()))
+			.body(Body::from(
+				json!({"protocol_version":4,"commit_sha":SHA,"baseline_ancestry":"none"})
+					.to_string(),
+			))
 			.unwrap();
 		if peer {
 			req.extensions_mut().insert(f.peer.clone());

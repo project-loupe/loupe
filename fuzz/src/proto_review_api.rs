@@ -31,7 +31,7 @@ use crate::utils::test_logger;
 
 const PROTOCOL: u64 = loupe_proto::PROTOCOL_VERSION as u64;
 const PIN_SEED: &[u8] =
-	br#"{"protocol_version":4,"commit_sha":"0123456789abcdef0123456789abcdef01234567"}"#;
+	br#"{"protocol_version":4,"commit_sha":"0123456789abcdef0123456789abcdef01234567","baseline_ancestry":"none"}"#;
 const BATCH_SEED: &[u8] = br#"{"protocol_version":4,"format_version":1,"expected_entry_count":2,"expected_digest":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc","start_position":0,"entries":[{"raw_path_hex":"61","git_mode":33188,"object_id":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},{"raw_path_hex":"612f62","git_mode":40960,"object_id":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}]}"#;
 const SEAL_SEED: &[u8] = br#"{"protocol_version":4}"#;
 const PROFILE_SEED: &[u8] =
@@ -206,19 +206,21 @@ fn published(input: &mut ByteSource<'_>) {
 fn deferred(input: &mut ByteSource<'_>) {
 	let Some((receipt_id, raw_receipt)) = review_id(input) else { return };
 	let Some((commit_sha, _, raw_commit, _)) = receipt_metadata(input) else { return };
+	let Some(nothing_to_do) = input.u8().map(|byte| byte & 1 == 1) else { return };
+	let (reason, raw_reason) = if nothing_to_do {
+		(UnsupportedRecipe::NothingToDo, "nothing_to_do")
+	} else {
+		(UnsupportedRecipe::UnsupportedRecipe, "unsupported_recipe")
+	};
 	let value: PinTargetResponse<Agent, Agent> = PinTargetResponse::Deferred {
 		protocol_version: ReviewProtocol,
-		receipt: PreparationDeferral {
-			receipt_id,
-			commit_sha,
-			reason: UnsupportedRecipe::UnsupportedRecipe,
-		},
+		receipt: PreparationDeferral { receipt_id, commit_sha, reason },
 	};
 	assert_response(
 		&value,
 		json!({"outcome": "deferred", "protocol_version": PROTOCOL, "receipt": {
 			"receipt_id": raw_receipt, "commit_sha": raw_commit,
-			"reason": "unsupported_recipe"}}),
+			"reason": raw_reason}}),
 	);
 }
 

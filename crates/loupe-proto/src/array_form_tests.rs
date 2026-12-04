@@ -13,8 +13,8 @@ use crate::review_lease::{
 };
 use crate::test_support::{server_response, worker_request};
 use crate::{
-	review_api, review_drilldown, review_evidence, review_inventory, review_lifecycle,
-	review_terminal, review_units, review_verification, LeasePayload,
+	review_api, review_drilldown, review_evidence, review_impact, review_inventory,
+	review_lifecycle, review_terminal, review_units, review_verification, LeasePayload,
 };
 
 /// Decodes a request and returns its serialization, whose objects list their
@@ -204,7 +204,7 @@ fn cases() -> Vec<Case> {
 		(
 			"pin",
 			plain!(review_api::PinTargetRequestDecoder),
-			json!({"protocol_version":4,"commit_sha":"0123456789abcdef0123456789abcdef01234567"}),
+			json!({"protocol_version":4,"commit_sha":"0123456789abcdef0123456789abcdef01234567","baseline_ancestry":"none"}),
 			&[],
 		),
 		(
@@ -229,6 +229,18 @@ fn cases() -> Vec<Case> {
 			"inventory disposition",
 			plain!(review_inventory::InventoryDispositionRequestDecoder),
 			json!({"protocol_version":4,"client_inventory_disposition_key":"key-1","source_path":"src/lib.rs","expected_revision":0,"disposition":"mapped","reason":null,"mappings":[{"review_unit_id":1,"assignment_epoch":1}]}),
+			&[],
+		),
+		(
+			"classify review unit",
+			carrying!(review_impact::ClassifyReviewUnitRequestDecoder),
+			json!({"protocol_version":4,"client_classification_key":"classify-1","classification":{"review_unit_id":1,"assignment_epoch":2,"decision":{"kind":"carry","rationale":"Only comments changed","current_refs":[{"path":"src/lib.rs","symbol":"parse"}]}}}),
+			&[],
+		),
+		(
+			"reopen carried review unit",
+			carrying!(review_impact::ReopenCarriedReviewUnitRequestDecoder),
+			json!({"protocol_version":4,"client_reopen_key":"reopen-1","reopen":{"review_unit_id":1,"reason":"Its caller changed"}}),
 			&[],
 		),
 		(

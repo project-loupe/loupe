@@ -39,6 +39,7 @@ mod drilldown;
 mod envelope;
 mod evidence;
 mod host;
+mod impact;
 mod inventory;
 mod lifecycle;
 mod survey;
@@ -47,10 +48,15 @@ mod units;
 mod verification;
 pub use context::{CapacitySnapshot, LimitsSnapshot};
 pub use drilldown::{DrilldownDisposition, DrilldownFinalization, DrilldownSummary};
-pub use envelope::{AssignedUnit, ReviewPreparation};
+pub use envelope::{AssignedUnit, ReviewPreparation, SuccessorSnapshot};
 pub use evidence::{
 	LeadCheckpoint, LeadCheckpointOutcome, LeadCheckpointReceipt, UnitResultCheckpoint,
 	UnitResultCheckpointReceipt,
+};
+pub(crate) use host::prepare_successor_raw;
+pub use impact::{
+	CarriedPage, CarriedUnit, ChangedPage, Classification, ClassificationReceipt, ImpactKind,
+	Reopening, ReopeningReceipt,
 };
 pub use terminal::{
 	ContinuationBlockReason, ContinuationSummary, SurveyCoverage, SurveyFinalization, SurveySummary,
@@ -128,6 +134,7 @@ pub struct Generation {
 	pub predecessor: Option<i64>,
 	pub commit: BoundedText<RevisionText, DbSource>,
 	pub state: crate::generations::State,
+	pub carry_basis: Option<crate::generations::CarryBasis>,
 }
 
 /// Bound once to the requested identity and to this IMMEDIATE transaction.
@@ -281,10 +288,10 @@ impl PhaseTransaction<'_> {
 		}
 		context.generation = if let Some(id) = generation_id {
 			let value = self.conn.query_row(
-				"SELECT predecessor_generation_id,generation_commit_sha,state FROM review_generations
+				"SELECT predecessor_generation_id,generation_commit_sha,state,carry_basis FROM review_generations
 				 WHERE generation_id=?1 AND repo_id=?2 AND workflow_contract_version=?3",
 				params![id,job.repo_id,WORKFLOW_CONTRACT_VERSION],
-				|row| Ok(Generation { id,predecessor:row.get(0)?,commit:crate::ingress::revision(row,1)?,state:crate::review::parsed(row,2)? }),
+				|row| Ok(Generation { id,predecessor:row.get(0)?,commit:crate::ingress::revision(row,1)?,state:crate::review::parsed(row,2)?,carry_basis:crate::review::optional(row,3)? }),
 			).optional()?;
 			let Some(value) = value else { return Ok(None) };
 			Some(value)

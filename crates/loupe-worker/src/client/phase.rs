@@ -11,7 +11,8 @@ use loupe_proto::review_api::{
 	ManifestProgressDecoder, PhaseLimitsResponse, PhaseLimitsResponseDecoder, PinTargetRequest,
 	PinTargetResponse, PinTargetResponseDecoder, PublishProfileRequest, PublishedProfile,
 	PublishedProfileDecoder, ReviewErrorCode, ReviewErrorResponseDecoder, ReviewProtocol,
-	ReviewResponseDecodeError, SealInventoryRequest,
+	ReviewResponseDecodeError, SealInventoryRequest, SealInventoryResponse,
+	SealInventoryResponseDecoder,
 };
 use loupe_proto::review_drilldown::{
 	DrilldownTerminalResponse, DrilldownTerminalResponseDecoder, FinalizeDrilldownRequest,
@@ -19,6 +20,12 @@ use loupe_proto::review_drilldown::{
 use loupe_proto::review_evidence::{
 	LeadCheckpointRequest, LeadCheckpointResponse, LeadCheckpointResponseDecoder,
 	UnitResultCheckpointRequest, UnitResultCheckpointResponse, UnitResultCheckpointResponseDecoder,
+};
+use loupe_proto::review_impact::{
+	CarriedUnitsQuery, CarriedUnitsResponse, CarriedUnitsResponseDecoder, ChangedPathsQuery,
+	ChangedPathsResponse, ChangedPathsResponseDecoder, ClassifyReviewUnitRequest,
+	ClassifyReviewUnitResponse, ClassifyReviewUnitResponseDecoder, ReopenCarriedReviewUnitRequest,
+	ReopenCarriedReviewUnitResponse, ReopenCarriedReviewUnitResponseDecoder,
 };
 use loupe_proto::review_inventory::{
 	InventoryDispositionRequest, InventoryDispositionResponse, InventoryDispositionResponseDecoder,
@@ -84,10 +91,10 @@ impl ServerClient {
 
 	pub async fn seal_inventory(
 		&self, job: &PhaseJob<'_>,
-	) -> Result<ManifestProgress<Server>, PhaseError> {
+	) -> Result<SealInventoryResponse<Server>, PhaseError> {
 		let req = SealInventoryRequest { protocol_version: ReviewProtocol };
 		let body = self.post_phase(job, "seal-inventory", &req).await?;
-		Ok(body.as_bytes().validate(ManifestProgressDecoder)?)
+		Ok(body.as_bytes().validate(SealInventoryResponseDecoder)?)
 	}
 
 	pub async fn publish_profile<S: Source>(
@@ -143,6 +150,43 @@ impl ServerClient {
 			.append_pair("limit", &query.limit.to_string());
 		let body = self.send_phase(job, Method::GET, url, None).await?;
 		Ok(body.as_bytes().validate_carrying(CandidatesResponseDecoder)?)
+	}
+
+	pub async fn classify_review_unit<K: Source>(
+		&self, job: &PhaseJob<'_>, req: &ClassifyReviewUnitRequest<K>,
+	) -> Result<ClassifyReviewUnitResponse, PhaseError> {
+		let body = self.post_phase(job, "review-unit-classifications", req).await?;
+		Ok(body.as_bytes().validate(ClassifyReviewUnitResponseDecoder)?)
+	}
+
+	pub async fn reopen_carried_review_unit<K: Source>(
+		&self, job: &PhaseJob<'_>, req: &ReopenCarriedReviewUnitRequest<K>,
+	) -> Result<ReopenCarriedReviewUnitResponse, PhaseError> {
+		let body = self.post_phase(job, "carried-review-unit-reopenings", req).await?;
+		Ok(body.as_bytes().validate(ReopenCarriedReviewUnitResponseDecoder)?)
+	}
+
+	pub async fn changed_paths(
+		&self, job: &PhaseJob<'_>, query: &ChangedPathsQuery,
+	) -> Result<ChangedPathsResponse<Agent>, PhaseError> {
+		let mut url = self.url(&format!("/v1/jobs/{}/changed-paths", job.job_id));
+		url.query_pairs_mut()
+			.append_pair("cursor", &query.cursor.to_string())
+			.append_pair("limit", &query.limit.to_string());
+		let body = self.send_phase(job, Method::GET, url, None).await?;
+		Ok(body.as_bytes().validate_carrying(ChangedPathsResponseDecoder)?)
+	}
+
+	pub async fn carried_review_units<S: Source>(
+		&self, job: &PhaseJob<'_>, query: &CarriedUnitsQuery<S>,
+	) -> Result<CarriedUnitsResponse<Agent>, PhaseError> {
+		let mut url = self.url(&format!("/v1/jobs/{}/carried-review-units", job.job_id));
+		url.query_pairs_mut()
+			.append_pair("query", query.query.expose())
+			.append_pair("cursor", &query.cursor.to_string())
+			.append_pair("limit", &query.limit.to_string());
+		let body = self.send_phase(job, Method::GET, url, None).await?;
+		Ok(body.as_bytes().validate_carrying(CarriedUnitsResponseDecoder)?)
 	}
 
 	pub async fn limits(&self, job: &PhaseJob<'_>) -> Result<PhaseLimitsResponse, PhaseError> {

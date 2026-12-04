@@ -34,3 +34,30 @@ pub fn job_query(uri: &Uri) -> Decoded {
 	Ok(json!({"states":value.states.iter().map(|s| s.as_str()).collect::<Vec<_>>(),
 		"kind":value.kind.as_ref().map(|k| k.as_str()), "limit":value.limit}))
 }
+
+fn worker_uri(uri: &Uri) -> Untrusted<&Uri, Worker> {
+	// SAFETY: this synthetic Uri belongs to the fixed Worker query fixture.
+	#[allow(unsafe_code)]
+	Untrusted::new(uri, unsafe { Ingress::<Worker>::new() })
+}
+
+fn rejected(_: crate::review::http::ApiError) -> (u16, String) {
+	(400, "invalid_request".into())
+}
+
+pub fn review_candidates(uri: &Uri) -> Decoded {
+	let value =
+		crate::ingress::review_context::fuzz::candidates(worker_uri(uri)).map_err(rejected)?;
+	Ok(json!({"query":value.query.expose(), "limit":value.limit}))
+}
+
+pub fn review_changed_paths(uri: &Uri) -> Decoded {
+	let value = crate::ingress::review_context::changed_paths(uri).map_err(rejected)?;
+	Ok(json!({"cursor":value.cursor, "limit":value.limit}))
+}
+
+pub fn review_carried_units(uri: &Uri) -> Decoded {
+	let value =
+		crate::ingress::review_context::fuzz::carried_units(worker_uri(uri)).map_err(rejected)?;
+	Ok(json!({"query":value.query.expose(), "cursor":value.cursor, "limit":value.limit}))
+}

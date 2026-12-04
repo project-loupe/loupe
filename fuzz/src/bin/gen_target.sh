@@ -17,6 +17,8 @@ GEN_TEST cli_config_input
 GEN_TEST cli_ingress_response
 GEN_TEST cli_render
 GEN_TEST core_canonical
+GEN_TEST core_follow_up_note
+GEN_TEST core_inventory_diff
 GEN_TEST core_inventory_manifest
 GEN_TEST core_json_string
 GEN_TEST core_review_candidates
@@ -33,6 +35,7 @@ GEN_TEST proto_review_api
 GEN_TEST proto_review_compatibility
 GEN_TEST proto_review_drilldown
 GEN_TEST proto_review_evidence
+GEN_TEST proto_review_impact
 GEN_TEST proto_review_inventory
 GEN_TEST proto_review_lease
 GEN_TEST proto_review_lifecycle

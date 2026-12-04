@@ -145,6 +145,7 @@ async fn candidates_are_minimal_same_project_and_exact_query_replays_are_frozen(
 				)),
 				base_sha: None,
 				kind_hint: campaign::KindHint::Incremental,
+				fresh: false,
 			},
 			&ReviewPolicy::default(),
 			now(),

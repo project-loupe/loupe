@@ -813,3 +813,61 @@ async fn clearing_the_github_app_is_refused_while_repos_use_it() {
 
 	f.handle.shutdown().await;
 }
+
+#[tokio::test]
+async fn a_repository_sets_and_clears_its_fresh_review_interval() {
+	let f = bring_up().await;
+	let admin = admin_client(&f.ca_cert_pem, &f.admin_cert_pem, &f.admin_key_pem, f.addr);
+	let listed = |admin: reqwest::Client| async move {
+		let body: serde_json::Value =
+			admin.get("https://loupe-server/v1/repos").send().await.unwrap().json().await.unwrap();
+		body["repos"][0]["fresh_review_interval_seconds"].clone()
+	};
+	let resp = admin
+		.post("https://loupe-server/v1/repos")
+		.json(&serde_json::json!({"protocol_version":PROTOCOL_VERSION,
+			"clone_url":"https://github.com/acme/widget.git","reporting":{"kind":"manual"},
+			"fresh_review_interval_seconds":0}))
+		.send()
+		.await
+		.unwrap();
+	assert_eq!(resp.status(), 400, "an interval must be positive");
+	let resp = admin
+		.post("https://loupe-server/v1/repos")
+		.json(&serde_json::json!({"protocol_version":PROTOCOL_VERSION,
+			"clone_url":"https://github.com/acme/widget.git","reporting":{"kind":"manual"},
+			"fresh_review_interval_seconds":86400}))
+		.send()
+		.await
+		.unwrap();
+	assert_eq!(resp.status(), 201);
+	let id = resp.json::<serde_json::Value>().await.unwrap()["repo_id"].as_i64().unwrap();
+	assert_eq!(listed(admin.clone()).await, serde_json::json!(86400));
+	let patch = |body: serde_json::Value| {
+		admin.patch(format!("https://loupe-server/v1/repos/{id}")).json(&body).send()
+	};
+	for refused in [
+		serde_json::json!({"protocol_version":PROTOCOL_VERSION,"fresh_review_interval_seconds":0}),
+		serde_json::json!({"protocol_version":PROTOCOL_VERSION,"fresh_review_interval_seconds":u64::MAX}),
+		serde_json::json!({"protocol_version":PROTOCOL_VERSION,"fresh_review_interval_seconds":5,
+			"inherit_fresh_review_interval":true}),
+	] {
+		assert_eq!(patch(refused.clone()).await.unwrap().status(), 400, "{refused}");
+	}
+	assert_eq!(listed(admin.clone()).await, serde_json::json!(86400));
+	let resp = patch(
+		serde_json::json!({"protocol_version":PROTOCOL_VERSION,"fresh_review_interval_seconds":172800}),
+	)
+	.await
+	.unwrap();
+	assert_eq!(resp.status(), 204);
+	assert_eq!(listed(admin.clone()).await, serde_json::json!(172800));
+	let resp = patch(
+		serde_json::json!({"protocol_version":PROTOCOL_VERSION,"inherit_fresh_review_interval":true}),
+	)
+	.await
+	.unwrap();
+	assert_eq!(resp.status(), 204);
+	assert_eq!(listed(admin.clone()).await, serde_json::Value::Null, "the server default applies");
+	f.handle.shutdown().await;
+}

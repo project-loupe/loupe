@@ -254,6 +254,8 @@ pub struct RegisterRepoRequest {
 	/// the value for this repo regardless of the server default.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub require_approval: Option<bool>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub fresh_review_interval_seconds: Option<u64>,
 }
 #[derive(Debug, Serialize, Deserialize)]
 pub struct SetRepoGithubReportingRequest {

@@ -38,6 +38,12 @@ pub struct ReviewPolicy {
 	pub survey_token_budget: Option<u64>,
 	pub drilldown_token_budget: Option<u64>,
 	pub verify_token_budget: Option<u64>,
+	/// A successor whose inventory differs from its predecessor's in more
+	/// than this share of paths is reviewed fresh instead of carried.
+	pub carry_change_limit_percent: u8,
+	/// A campaign opened when a repository's last fresh review is at least
+	/// this old reviews it afresh, unless the repository sets its own.
+	pub fresh_review_interval_seconds: i64,
 }
 impl Default for ReviewPolicy {
 	fn default() -> Self {
@@ -74,6 +80,9 @@ impl Default for ReviewPolicy {
 			survey_token_budget: None,
 			drilldown_token_budget: None,
 			verify_token_budget: None,
+			carry_change_limit_percent: 10,
+			fresh_review_interval_seconds:
+				loupe_storage::campaign_workflow::DEFAULT_FRESH_REVIEW_INTERVAL_SECONDS,
 		}
 	}
 }
@@ -258,6 +267,14 @@ impl ReviewPolicy {
 		require(
 			self.verify_token_budget.is_none_or(|n| n > 0 && n <= i64::MAX as u64),
 			"verify_token_budget must be positive and fit a SQLite integer when set",
+		);
+		require(
+			self.carry_change_limit_percent <= 100,
+			"carry_change_limit_percent must be at most 100",
+		);
+		require(
+			self.fresh_review_interval_seconds >= 1,
+			"fresh_review_interval_seconds must be at least 1",
 		);
 		if violations.is_empty() {
 			Ok(())
@@ -444,6 +461,12 @@ impl crate::config::ReviewSection {
 			survey_token_budget: self.survey_token_budget.or(defaults.survey_token_budget),
 			drilldown_token_budget: self.drilldown_token_budget.or(defaults.drilldown_token_budget),
 			verify_token_budget: self.verify_token_budget.or(defaults.verify_token_budget),
+			carry_change_limit_percent: self
+				.carry_change_limit_percent
+				.unwrap_or(defaults.carry_change_limit_percent),
+			fresh_review_interval_seconds: self
+				.fresh_review_interval_seconds
+				.unwrap_or(defaults.fresh_review_interval_seconds),
 		};
 		policy.validate_v2()?;
 		Ok(policy)

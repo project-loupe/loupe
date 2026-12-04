@@ -36,7 +36,7 @@ fn bootstrap_to_coverage_preserves_the_profile_and_activation() {
 	db.with_conn(|c| transaction::immediate(c, |tx| {
 		tx.execute("INSERT INTO registered_repos(id,clone_url,host,owner,repo,reporting,created_at) VALUES(1,'u','github.com','o','r','{\"kind\":\"manual\"}',0)",[])?;
 		let worker=loupe_storage::workers::insert(tx,&common::marked::operator::text("lifecycle"),loupe_storage::workers::WorkerKind::Worker,&[7;32],0)?;
-		let opened=campaign::open(&crate::test_support::scope(tx,1),&campaign::OpenCampaign{trigger:"manual".parse().unwrap(),requested_ref:campaign::RequestedRef::Branch(&common::marked::operator::text("main")),base_sha:None,kind_hint:campaign::KindHint::Incremental},&ReviewPolicy::default(),0).unwrap();
+		let opened=campaign::open(&crate::test_support::scope(tx,1),&campaign::OpenCampaign{trigger:"manual".parse().unwrap(),requested_ref:campaign::RequestedRef::Branch(&common::marked::operator::text("main")),base_sha:None,kind_hint:campaign::KindHint::Incremental,fresh:false},&ReviewPolicy::default(),0).unwrap();
 		let campaign::Opened::Created{campaign_id,job_id}=opened else {panic!("new campaign")};
 		let generation=campaign::pin(&crate::test_support::scope(tx,1),campaign_id,job_id,&common::marked::repo::text(SHA),1).unwrap();
 		let bootstrap=lease_fixture(tx,job_id,worker)?;
@@ -99,7 +99,7 @@ fn bootstrap_to_coverage_preserves_the_profile_and_activation() {
 
 		// The activated baseline survives campaign boundaries. The next
 		// incremental survey reuses it, including profile and activation time.
-		let opened=campaign::open(&crate::test_support::scope(tx,1),&campaign::OpenCampaign{trigger:"manual".parse().unwrap(),requested_ref:campaign::RequestedRef::Pinned(&common::marked::operator::text(SHA)),base_sha:Some(&common::marked::operator::text(SHA)),kind_hint:campaign::KindHint::Incremental},&ReviewPolicy::default(),6).unwrap();
+		let opened=campaign::open(&crate::test_support::scope(tx,1),&campaign::OpenCampaign{trigger:"manual".parse().unwrap(),requested_ref:campaign::RequestedRef::Pinned(&common::marked::operator::text(SHA)),base_sha:Some(&common::marked::operator::text(SHA)),kind_hint:campaign::KindHint::Incremental,fresh:false},&ReviewPolicy::default(),6).unwrap();
 		let campaign::Opened::Created{campaign_id:second,job_id:initial}=opened else {panic!("second campaign")};
 		let row=campaigns::get(&crate::test_support::scope(tx,1),second)?.unwrap();
 		assert_eq!(row.recipe,campaigns::Recipe::Incremental);

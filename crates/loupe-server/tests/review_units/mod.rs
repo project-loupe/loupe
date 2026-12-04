@@ -123,7 +123,12 @@ async fn replay_precedes_changed_dependency_ownership_and_concurrent_retries() {
 #[tokio::test]
 async fn source_paths_remain_byte_exact_in_storage_and_replay_identity() {
 	let f = fixture();
-	post(&f, "pin-target", json!({"protocol_version":4,"commit_sha":SHA})).await;
+	post(
+		&f,
+		"pin-target",
+		json!({"protocol_version":4,"commit_sha":SHA,"baseline_ancestry":"none"}),
+	)
+	.await;
 	let entries = ["e\u{301}.rs", "é.rs"]
 		.into_iter()
 		.map(|path| ManifestEntry {

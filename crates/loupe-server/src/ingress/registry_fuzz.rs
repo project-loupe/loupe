@@ -52,6 +52,7 @@ pub fn operator_value(kind: OperatorRequest, bytes: &[u8]) -> Option<OperatorVal
 				scanner_config: Some(value.scanner_config),
 				verification_enabled: value.verification_enabled,
 				require_approval: value.require_approval,
+				fresh_review_interval_seconds: value.fresh_review_interval_seconds,
 			})
 		},
 		OperatorRequest::SetReporting => {
@@ -120,7 +121,8 @@ fn decode(kind: OperatorRequest, bytes: &[u8]) -> Result<Value, DecodeError> {
 			json!({"request": {"protocol_version":value.protocol_version, "clone_url":url.expose(),
 				"branch":branch.as_ref().map(BoundedText::expose), "scan_interval_seconds":value.scan_interval_seconds,
 				"reporting":reporting, "scanner_config":value.scanner_config,
-				"verification_enabled":value.verification_enabled, "require_approval":value.require_approval},
+				"verification_enabled":value.verification_enabled, "require_approval":value.require_approval,
+				"fresh_review_interval_seconds":value.fresh_review_interval_seconds},
 				"derived":derived.as_ref().map(|r| (r.host.expose(), r.owner.expose(), r.repo.expose()))})
 		},
 		OperatorRequest::UpdateRepo => {
